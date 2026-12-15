@@ -30,9 +30,11 @@ function varuintSize(value: number): number {
  * independent ArrayBuffer; `writtenBytes()` is a view valid until the writer
  * grows or is reset. A finished writer is not implicitly sealed.
  */
+const utf8Encoder = new TextEncoder();
+
 export class Writer {
   private data: Uint8Array;
-  private view: DataView;
+  private view: DataView | null = null;
   private offset = 0;
   private readonly maxBytes: number;
 
@@ -44,7 +46,10 @@ export class Writer {
     if (initial > max) throw new BinaryCodecError('initialCapacity exceeds maxBytes');
     this.maxBytes = max;
     this.data = new Uint8Array(initial);
-    this.view = new DataView(this.data.buffer);
+  }
+
+  private getView(): DataView {
+    return this.view ??= new DataView(this.data.buffer);
   }
 
   get length(): number { return this.offset; }
@@ -71,7 +76,7 @@ export class Writer {
     const next = new Uint8Array(capacity);
     next.set(this.data.subarray(0, this.offset));
     this.data = next;
-    this.view = new DataView(next.buffer);
+    this.view = null;
   }
 
   u8(value: number): void {
@@ -86,7 +91,9 @@ export class Writer {
     if ((value & 0xffff) !== value) throw new BinaryCodecError('u16 out of range');
     const offset = this.offset;
     if (offset + 2 > this.data.byteLength) this.reserve(2);
-    this.view.setUint16(offset, value, true);
+    const data = this.data;
+    data[offset] = value;
+    data[offset + 1] = value >>> 8;
     this.offset = offset + 2;
   }
 
@@ -94,7 +101,7 @@ export class Writer {
     if ((value >>> 0) !== value) throw new BinaryCodecError('u32 out of range');
     const offset = this.offset;
     if (offset + 4 > this.data.byteLength) this.reserve(4);
-    this.view.setUint32(offset, value, true);
+    this.getView().setUint32(offset, value, true);
     this.offset = offset + 4;
   }
 
@@ -102,21 +109,21 @@ export class Writer {
     if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) throw new BinaryCodecError('i32 out of range');
     const offset = this.offset;
     if (offset + 4 > this.data.byteLength) this.reserve(4);
-    this.view.setInt32(offset, value, true);
+    this.getView().setInt32(offset, value, true);
     this.offset = offset + 4;
   }
 
   f32(value: number): void {
     const offset = this.offset;
     if (offset + 4 > this.data.byteLength) this.reserve(4);
-    this.view.setFloat32(offset, value, true);
+    this.getView().setFloat32(offset, value, true);
     this.offset = offset + 4;
   }
 
   f64(value: number): void {
     const offset = this.offset;
     if (offset + 8 > this.data.byteLength) this.reserve(8);
-    this.view.setFloat64(offset, value, true);
+    this.getView().setFloat64(offset, value, true);
     this.offset = offset + 8;
   }
 
@@ -130,7 +137,8 @@ export class Writer {
     if (HOST_LITTLE_ENDIAN) {
       this.data.set(new Uint8Array(values.buffer, values.byteOffset, byteLength), this.offset);
     } else {
-      for (let i = 0; i < values.length; i++) this.view.setUint32(this.offset + i * 4, values[i]!, true);
+      const view = this.getView();
+      for (let i = 0; i < values.length; i++) view.setUint32(this.offset + i * 4, values[i]!, true);
     }
     this.offset += byteLength;
   }
@@ -142,7 +150,8 @@ export class Writer {
     if (HOST_LITTLE_ENDIAN) {
       this.data.set(new Uint8Array(values.buffer, values.byteOffset, byteLength), this.offset);
     } else {
-      for (let i = 0; i < values.length; i++) this.view.setInt32(this.offset + i * 4, values[i]!, true);
+      const view = this.getView();
+      for (let i = 0; i < values.length; i++) view.setInt32(this.offset + i * 4, values[i]!, true);
     }
     this.offset += byteLength;
   }
@@ -154,7 +163,8 @@ export class Writer {
     if (HOST_LITTLE_ENDIAN) {
       this.data.set(new Uint8Array(values.buffer, values.byteOffset, byteLength), this.offset);
     } else {
-      for (let i = 0; i < values.length; i++) this.view.setFloat32(this.offset + i * 4, values[i]!, true);
+      const view = this.getView();
+      for (let i = 0; i < values.length; i++) view.setFloat32(this.offset + i * 4, values[i]!, true);
     }
     this.offset += byteLength;
   }
@@ -166,9 +176,24 @@ export class Writer {
     if (HOST_LITTLE_ENDIAN) {
       this.data.set(new Uint8Array(values.buffer, values.byteOffset, byteLength), this.offset);
     } else {
-      for (let i = 0; i < values.length; i++) this.view.setFloat64(this.offset + i * 8, values[i]!, true);
+      const view = this.getView();
+      for (let i = 0; i < values.length; i++) view.setFloat64(this.offset + i * 8, values[i]!, true);
     }
     this.offset += byteLength;
+  }
+
+  /** Append a JS number array as contiguous little-endian float64 values. */
+  f64Values(values: readonly number[]): void {
+    const len = values.length;
+    const byteLength = len * 8;
+    this.reserve(byteLength);
+    const view = this.getView();
+    let offset = this.offset;
+    for (let i = 0; i < len; i++) {
+      view.setFloat64(offset, values[i]!, true);
+      offset += 8;
+    }
+    this.offset = offset;
   }
 
   /** Writes bytes without taking ownership of or retaining the source view. */
@@ -191,6 +216,87 @@ export class Writer {
     if (offset + length > this.data.byteLength) this.reserve(length);
     this.data.set(start === 0 && end === source.byteLength ? source : source.subarray(start, end), offset);
     this.offset = offset + length;
+  }
+
+  /** Writes a varuint byte length followed by UTF-8 bytes directly into the buffer. */
+  writeUtf8(value: string): void {
+    const len = value.length;
+    if (len === 0) {
+      this.u8(0);
+      return;
+    }
+    if (len < 128) {
+      const offset = this.offset;
+      if (offset + 1 + len > this.data.byteLength) this.reserve(1 + len);
+      let data = this.data;
+      let pos = offset + 1;
+      for (let i = 0; i < len; i++) {
+        const code = value.charCodeAt(i);
+        if (code > 0x7f) {
+          const maxRemaining = (len - i) * 3 + 1;
+          if (pos + maxRemaining > data.byteLength) {
+            this.offset = pos;
+            this.reserve(maxRemaining);
+            data = this.data;
+          }
+          const { written } = utf8Encoder.encodeInto(value.slice(i), data.subarray(pos));
+          const totalBytes = i + written;
+          if (totalBytes < 128) {
+            data[offset] = totalBytes;
+            this.offset = pos + written;
+          } else {
+            data.copyWithin(offset + 2, offset + 1, offset + 1 + totalBytes);
+            data[offset] = (totalBytes & 0x7f) | 0x80;
+            data[offset + 1] = totalBytes >>> 7;
+            this.offset = offset + 2 + totalBytes;
+          }
+          return;
+        }
+        data[pos++] = code;
+      }
+      data[offset] = len;
+      this.offset = pos;
+      return;
+    }
+    if (len < 16384) {
+      const offset = this.offset;
+      if (offset + 2 + len > this.data.byteLength) this.reserve(2 + len);
+      let data = this.data;
+      let pos = offset + 2;
+      for (let i = 0; i < len; i++) {
+        const code = value.charCodeAt(i);
+        if (code > 0x7f) {
+          const maxRemaining = (len - i) * 3 + 1;
+          if (pos + maxRemaining > data.byteLength) {
+            this.offset = pos;
+            this.reserve(maxRemaining);
+            data = this.data;
+          }
+          const { written } = utf8Encoder.encodeInto(value.slice(i), data.subarray(pos));
+          const totalBytes = i + written;
+          if (totalBytes < 16384) {
+            data[offset] = (totalBytes & 0x7f) | 0x80;
+            data[offset + 1] = totalBytes >>> 7;
+            this.offset = pos + written;
+          } else {
+            data.copyWithin(offset + 3, offset + 2, offset + 2 + totalBytes);
+            data[offset] = (totalBytes & 0x7f) | 0x80;
+            data[offset + 1] = ((totalBytes >>> 7) & 0x7f) | 0x80;
+            data[offset + 2] = totalBytes >>> 14;
+            this.offset = offset + 3 + totalBytes;
+          }
+          return;
+        }
+        data[pos++] = code;
+      }
+      data[offset] = (len & 0x7f) | 0x80;
+      data[offset + 1] = len >>> 7;
+      this.offset = pos;
+      return;
+    }
+    const encoded = utf8Encoder.encode(value);
+    this.varuint(encoded.byteLength);
+    this.bytes(encoded);
   }
 
   /** Unsigned LEB128, restricted to JavaScript's exact integer range. */
