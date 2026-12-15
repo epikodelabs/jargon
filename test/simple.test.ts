@@ -20,18 +20,46 @@ const ASCII_CHARS = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i)
 
 function readStr(u8: Uint8Array, start: number, length: number, td: TextDecoder): string {
   if (length === 0) return '';
-  if (length <= 32) {
-    let ascii = true;
+  if (length <= 64) {
     let out = '';
-    for (let i = 0; i < length; i++) {
-      const byte = u8[start + i]!;
-      if (byte >= 0x80) {
-        ascii = false;
+    let p = start;
+    const end = start + length;
+    let valid = true;
+    while (p < end) {
+      const b0 = u8[p++]!;
+      if (b0 < 0x80) {
+        out += ASCII_CHARS[b0]!;
+      } else if (b0 >= 0xc2 && b0 <= 0xdf) {
+        if (p >= end) { valid = false; break; }
+        const b1 = u8[p++]!;
+        if ((b1 & 0xc0) !== 0x80) { valid = false; break; }
+        out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+      } else if (b0 >= 0xe0 && b0 <= 0xef) {
+        if (p + 1 >= end) { valid = false; break; }
+        const b1 = u8[p++]!;
+        const b2 = u8[p++]!;
+        if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) { valid = false; break; }
+        const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+        if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) { valid = false; break; }
+        out += String.fromCharCode(cp);
+      } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+        if (p + 2 >= end) { valid = false; break; }
+        const b1 = u8[p++]!;
+        const b2 = u8[p++]!;
+        const b3 = u8[p++]!;
+        if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) {
+          valid = false; break;
+        }
+        const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+        if (cp < 0x10000 || cp > 0x10ffff) { valid = false; break; }
+        const offset = cp - 0x10000;
+        out += String.fromCharCode(0xd800 | (offset >> 10), 0xdc00 | (offset & 0x3ff));
+      } else {
+        valid = false;
         break;
       }
-      out += ASCII_CHARS[byte]!;
     }
-    if (ascii) return out;
+    if (valid) return out;
   }
   return td.decode(u8.subarray(start, start + length));
 }
@@ -109,6 +137,40 @@ function writeUtf8(text: string, out: Uint8Array, offset: number): number {
       out[p++] = 0x80 | ((point >> 12) & 0x3f);
       out[p++] = 0x80 | ((point >> 6) & 0x3f);
       out[p++] = 0x80 | (point & 0x3f);
+    } else {
+      const point = code >= 0xd800 && code <= 0xdfff ? 0xfffd : code;
+      out[p++] = 0xe0 | (point >> 12);
+      out[p++] = 0x80 | ((point >> 6) & 0x3f);
+      out[p++] = 0x80 | (point & 0x3f);
+    }
+  }
+  return p;
+}
+
+function writeUtf8Text(text: string, start: number, out: Uint8Array, offset: number): number {
+  let p = offset;
+  for (let i = start; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      out[p++] = code;
+    } else if (code < 0x800) {
+      out[p++] = 0xc0 | (code >> 6);
+      out[p++] = 0x80 | (code & 0x3f);
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+        const point = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
+        out[p++] = 0xf0 | (point >> 18);
+        out[p++] = 0x80 | ((point >> 12) & 0x3f);
+        out[p++] = 0x80 | ((point >> 6) & 0x3f);
+        out[p++] = 0x80 | (point & 0x3f);
+        continue;
+      }
+      const replacement = 0xfffd;
+      out[p++] = 0xe0 | (replacement >> 12);
+      out[p++] = 0x80 | ((replacement >> 6) & 0x3f);
+      out[p++] = 0x80 | (replacement & 0x3f);
     } else {
       const point = code >= 0xd800 && code <= 0xdfff ? 0xfffd : code;
       out[p++] = 0xe0 | (point >> 12);
@@ -280,7 +342,7 @@ function buildFieldCode(keys: readonly string[], types: readonly number[], valid
     } else {
       const maxB = len * 3;
       if (start + 2 + maxB + ${tail} > buf.byteLength) { grow(q, start + 2 + maxB + ${tail}); buf = state.buf; dv = state.dv; }
-      const written = utf8Encoder.encodeInto(s.slice(i), buf.subarray(q)).written + i;
+      const written = writeUtf8Text(s, i, buf, q) - q + i;
       if (written > 65535) throw new RangeError('String exceeds uint16 byte length');
       buf[start] = written & 0xff;
       buf[start + 1] = written >>> 8;
@@ -317,8 +379,8 @@ ${fields}
   return true;
 };`;
   try {
-    return new Function('state', 'grow', 'utf8Encoder', 'header', 'keys', source)( // NOSONAR: field names are escaped
-      state, grow, utf8Encoder, header, shape.keys,
+    return new Function('state', 'grow', 'writeUtf8Text', 'header', 'keys', source)( // NOSONAR: field names are escaped
+      state, grow, writeUtf8Text, header, shape.keys,
     ) as GeneratedEncoder;
   } catch {
     // Runtime forbids new Function: fall back to the generic encoder path.
@@ -350,8 +412,8 @@ ${fields}
   return true;
 };`;
   try {
-    return new Function('state', 'grow', 'utf8Encoder', 'header', source)( // NOSONAR: field names are escaped
-      state, grow, utf8Encoder, header,
+    return new Function('state', 'grow', 'writeUtf8Text', 'header', source)( // NOSONAR: field names are escaped
+      state, grow, writeUtf8Text, header,
     ) as GeneratedManyEncoder;
   } catch {
     // Runtime forbids new Function: fall back to the generic collection encoder.
@@ -482,12 +544,13 @@ function writeValue(value: unknown, type: number): void {
   }
   const maxBytes = len * 3;
   ensure(2 + maxBytes);
-  const { written } = utf8Encoder.encodeInto(string, state.buf.subarray(state.pos + 2, state.pos + 2 + maxBytes));
-  if (written > MAX_STRING_BYTES) throw new RangeError('String exceeds uint16 byte length');
   const start = state.pos;
+  const end = writeUtf8Text(string, 0, state.buf, start + 2);
+  const written = end - start - 2;
+  if (written > MAX_STRING_BYTES) throw new RangeError('String exceeds uint16 byte length');
   state.buf[start] = written & 0xff;
   state.buf[start + 1] = written >>> 8;
-  state.pos = start + 2 + written;
+  state.pos = end;
 }
 function writeFlatPayload(values: readonly unknown[], types: readonly number[], headerLength: number, bodyMinBytes: number): void {
   let buf = state.buf;
@@ -530,8 +593,7 @@ function writeFlatPayload(values: readonly unknown[], types: readonly number[], 
         buf[p + 1] = len >>> 8;
         p = q;
       } else {
-        const { written } = utf8Encoder.encodeInto(string.slice(j), buf.subarray(q));
-        const total = j + written;
+        const total = writeUtf8Text(string, j, buf, q) - q + j;
         if (total > MAX_STRING_BYTES) throw new RangeError('String exceeds uint16 byte length');
         buf[p] = total & 0xff;
         buf[p + 1] = total >>> 8;
@@ -1006,10 +1068,14 @@ function resolveDecoder(u8: Uint8Array): CompiledDecoder {
 
 export function decodeSimple(input: Uint8Array | ArrayBuffer): Record<string, unknown> {
   const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const cached = lastDecoder;
+  if (cached !== null && matchesLastHeader(u8, cached)) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    return cached.decode(dv, u8, utf8Decoder);
+  }
   const end = headerEnd(u8);
   if (headerHasComposite(u8, end)) return decodeRecursive(u8);
-  const cached = lastDecoder;
-  const decoder = cached !== null && matchesLastHeader(u8, cached) ? cached : resolveDecoder(u8);
+  const decoder = resolveDecoder(u8);
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   return decoder.decode(dv, u8, utf8Decoder);
 }
