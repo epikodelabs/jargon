@@ -190,6 +190,17 @@ export class Writer {
     // every continuation byte.
     this.reserve(varuintSize(value));
 
+    // One- and two-byte lengths/counts dominate ordinary object frames.
+    if (value < 0x80) {
+      this.data[this.offset++] = value;
+      return;
+    }
+    if (value < 0x4000) {
+      this.data[this.offset++] = (value & 0x7f) | 0x80;
+      this.data[this.offset++] = value >>> 7;
+      return;
+    }
+
     let n = value;
     let offset = this.offset;
     while (n >= 0x80) {
