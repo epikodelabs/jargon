@@ -101,7 +101,7 @@ The benchmark compares `JSON.stringify`, `JSON.parse`, and their combined round 
 Configure the run with environment variables:
 
 ```sh
-BENCH_ROWS=10000 BENCH_MS=500 BENCH_ROUNDS=7 npm run bench
+BENCH_ROWS=10000 BENCH_ITERATIONS=1000 BENCH_ROUNDS=7 npm run bench
 ```
 
 Run on an otherwise idle machine and compare results on the same Node.js version and hardware. This is a microbenchmark: browser worker transport, transferable-buffer costs, garbage collection under application load, and end-to-end latency are not measured. JSON is also not semantically equivalent for values such as `undefined`, `BigInt`, `Date`, typed arrays, `NaN`, and infinities; the benchmark workload intentionally uses JSON-compatible values so the performance comparison is fair.
