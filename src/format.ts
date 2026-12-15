@@ -66,6 +66,9 @@ export function writeHeader(
   fields: readonly string[],
   omitFieldNames = false,
 ): void {
+  if (!Number.isInteger(schemaVersion) || schemaVersion < 0 || schemaVersion > 0xffff) {
+    throw new BinaryCodecError('Schema version must be uint16');
+  }
   let cached = headerWriteCache.get(fields);
   if (!cached) { cached = new Map(); headerWriteCache.set(fields, cached); }
   const key = (mode & 0x0f) | (omitFieldNames ? 0x10 : 0) | (schemaVersion * 32);
@@ -77,7 +80,7 @@ export function writeHeader(
   writer.bytes(bytes);
 }
 
-interface CachedReadHeader { bytes: Uint8Array; header: FrameHeader; }
+interface CachedReadHeader { bytes: Uint8Array; header: FrameHeader; maxFieldNameBytes: number; }
 const MAX_CACHED_READ_HEADERS = 16;
 const headerReadCache: CachedReadHeader[] = [];
 
@@ -85,6 +88,12 @@ export function readHeader(reader: Reader): FrameHeader {
   for (let i = 0; i < headerReadCache.length; i++) {
     const entry = headerReadCache[i]!;
     if (reader.matchesNext(entry.bytes)) {
+      const fieldCount = entry.header.fields.length;
+      if (fieldCount > reader.limits.maxFields ||
+          fieldCount > reader.limits.maxCollectionLength ||
+          entry.maxFieldNameBytes > reader.limits.maxStringBytes) {
+        break;
+      }
       reader.skip(entry.bytes.length);
       if (i > 0) {
         headerReadCache.splice(i, 1);
@@ -117,14 +126,18 @@ export function readHeader(reader: Reader): FrameHeader {
   if (fieldCount > reader.limits.maxFields) throw new BinaryCodecError('Field count exceeds maxFields');
   reader.collectionLength(fieldCount, 1);
   const fields: string[] = new Array(fieldCount);
+  let maxFieldNameBytes = 0;
   for (let i = 0; i < fieldCount; i++) {
-    fields[i] = reader.readKeyString('Field name too long', 'Invalid UTF-8 field name');
+    const field = reader.readKeyString('Field name too long', 'Invalid UTF-8 field name');
+    fields[i] = field;
+    const nameBytes = encoder.encode(field).byteLength;
+    if (nameBytes > maxFieldNameBytes) maxFieldNameBytes = nameBytes;
   }
   if (new Set(fields).size !== fields.length) throw new BinaryCodecError('Duplicate field names in header');
 
   const header: FrameHeader = { mode, schemaVersion, fields, omitFieldNames: false, schemaHash: 0 };
   const bytes = reader.viewAt(startPosition, reader.position - startPosition).slice();
-  headerReadCache.unshift({ bytes, header });
+  headerReadCache.unshift({ bytes, header, maxFieldNameBytes });
   if (headerReadCache.length > MAX_CACHED_READ_HEADERS) headerReadCache.pop();
   return header;
 }

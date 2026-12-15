@@ -1,8 +1,9 @@
 import { BinaryCodecError } from './errors.js';
 import { schemaFingerprint } from './format.js';
 import type { Reader } from './reader.js';
+import { utf8Encoder } from './strings.js';
 import { readValue, writeValue, writeZigzagInt } from './values.js';
-import type { Writer } from './writer.js';
+import { Writer } from './writer.js';
 
 type Row = Record<string, unknown>;
 /** Structural view of a schema (ObjectSchema<T> is assignable to this). */
@@ -81,8 +82,9 @@ export interface LayoutPlan {
   readonly fields: readonly string[];
   readonly fieldSet: ReadonlySet<string>;
   readonly schemaHash: number;
-  readonly encodeRow: (row: Row, writer: Writer) => void;
-  readonly createRow: (reader: Reader) => Row;
+  readonly structHeaderBytes: Uint8Array;
+  readonly encodeRow: (row: Row, writer: Writer, depth?: number) => void;
+  readonly createRow: (reader: Reader, depth?: number) => Row;
   readonly encodeColumns: (rows: readonly Row[], writer: Writer) => void;
   readonly decodeColumns: (reader: Reader, count: number) => Row[];
   readonly encodeTypedColumns: (rows: readonly Row[], writer: Writer) => void;
@@ -100,6 +102,73 @@ let cachedPlanCount = 0;
 const schemaPlans = new WeakMap<SchemaLike, LayoutPlan>();
 const fieldArrayPlans = new WeakMap<readonly string[], LayoutPlan>();
 const MAX_CACHED_PLANS = 512;
+
+interface CachedStructHeader {
+  bytes: Uint8Array;
+  plan: LayoutPlan;
+  maxFieldNameBytes: number;
+}
+const MAX_STRUCT_HEADER_CACHE = 32;
+const structHeaderReadCache: CachedStructHeader[] = [];
+
+function encodeStructHeader(fields: readonly string[]): Uint8Array {
+  const writer = new Writer({ initialCapacity: Math.max(16, fields.length * 12) });
+  writer.varuint(fields.length);
+  for (let i = 0; i < fields.length; i++) {
+    writer.writeUtf8(fields[i]!);
+  }
+  return new Uint8Array(writer.finish());
+}
+
+/** Reads a recursive struct header `[fieldCount, ...fieldNames]` and returns its cached LayoutPlan. */
+export function readStructHeader(reader: Reader): LayoutPlan {
+  for (let i = 0; i < structHeaderReadCache.length; i++) {
+    const entry = structHeaderReadCache[i]!;
+    if (reader.matchesNext(entry.bytes)) {
+      const fieldCount = entry.plan.fields.length;
+      if (fieldCount > reader.limits.maxFields ||
+          fieldCount > reader.limits.maxCollectionLength ||
+          entry.maxFieldNameBytes > reader.limits.maxStringBytes) {
+        break;
+      }
+      reader.skip(entry.bytes.length);
+      if (i > 0) {
+        structHeaderReadCache.splice(i, 1);
+        structHeaderReadCache.unshift(entry);
+      }
+      return entry.plan;
+    }
+  }
+
+  const startPosition = reader.position;
+  const fieldCount = reader.varuint();
+  if (fieldCount > reader.limits.maxFields) throw new BinaryCodecError('Nested object exceeds maxFields');
+  reader.collectionLength(fieldCount, 2);
+  const fields: string[] = new Array(fieldCount);
+  let maxFieldNameBytes = 0;
+  for (let i = 0; i < fieldCount; i++) {
+    const field = reader.readKeyString('String exceeds maxStringBytes', 'Invalid UTF-8 string');
+    fields[i] = field;
+    const nameBytes = utf8Encoder.encode(field).byteLength;
+    if (nameBytes > maxFieldNameBytes) maxFieldNameBytes = nameBytes;
+  }
+  if (fieldCount === 2) {
+    if (fields[0] === fields[1]) throw new BinaryCodecError(`Duplicate object key: ${fields[0]!}`);
+  } else if (fieldCount > 2) {
+    const seen = new Set<string>();
+    for (let i = 0; i < fieldCount; i++) {
+      const f = fields[i]!;
+      if (seen.has(f)) throw new BinaryCodecError(`Duplicate object key: ${f}`);
+      seen.add(f);
+    }
+  }
+
+  const plan = planForFields(fields);
+  const bytes = reader.viewAt(startPosition, reader.position - startPosition).slice();
+  structHeaderReadCache.unshift({ bytes, plan, maxFieldNameBytes });
+  if (structHeaderReadCache.length > MAX_STRUCT_HEADER_CACHE) structHeaderReadCache.pop();
+  return plan;
+}
 
 /**
  * Builds the factory function that returns compiled accessors. Field names are
@@ -121,12 +190,12 @@ function writeTypedColumnFallback(rows: readonly Row[], field: string, writer: W
       if (typeof rows[i]![field] !== 'boolean') { kind = ColumnKind.Mixed; break; }
     }
   } else if (typeof v0 === 'number') {
-    let allInt = Number.isSafeInteger(v0);
+    let allInt = Number.isSafeInteger(v0) && !Object.is(v0, -0);
     kind = ColumnKind.VarInt;
     for (let i = 1; i < len; i++) {
       const v = rows[i]![field];
       if (typeof v !== 'number') { kind = ColumnKind.Mixed; break; }
-      if (allInt && !Number.isSafeInteger(v)) allInt = false;
+      if (allInt && (!Number.isSafeInteger(v) || Object.is(v, -0))) allInt = false;
     }
     if (kind === ColumnKind.VarInt && !allInt) kind = ColumnKind.Float64;
   } else if (typeof v0 === 'string') {
@@ -178,6 +247,7 @@ function compile(fields: readonly string[]): LayoutPlan {
   const frozenFields = Object.freeze([...fields]);
   const fieldSet: ReadonlySet<string> = new Set(frozenFields);
   const schemaHash = schemaFingerprint(frozenFields);
+  const structHeaderBytes = encodeStructHeader(frozenFields);
   const literal = (field: string): string => JSON.stringify(field);
   const hasProtoField = frozenFields.includes('__proto__');
 
@@ -190,8 +260,8 @@ function compile(fields: readonly string[]): LayoutPlan {
   let firstExtraKey: LayoutPlan['firstExtraKey'];
 
   try {
-    const encodeSource = frozenFields.map((field) => `  writeValue(row[${literal(field)}], writer);`).join('\n');
-    encodeRow = compileFactory('writeValue', `"use strict"; return function encodeRow(row, writer) {\n${encodeSource}\n};`)(writeValue) as LayoutPlan['encodeRow'];
+    const encodeSource = frozenFields.map((field) => `  writeValue(row[${literal(field)}], writer, d);`).join('\n');
+    encodeRow = compileFactory('writeValue', `"use strict"; return function encodeRow(row, writer, depth) {\n  const d = depth || 0;\n${encodeSource}\n};`)(writeValue) as LayoutPlan['encodeRow'];
 
     if (frozenFields.length === 0) {
       createRow = () => ({});
@@ -204,8 +274,8 @@ function compile(fields: readonly string[]): LayoutPlan {
       };
       decodeTypedColumns = decodeColumns;
     } else if (!hasProtoField) {
-      const literalProps = frozenFields.map((field) => `${literal(field)}: readValue(reader)`).join(', ');
-      createRow = compileFactory('readValue', `"use strict"; return function createRow(reader) { return { ${literalProps} }; };`)(readValue) as LayoutPlan['createRow'];
+      const literalProps = frozenFields.map((field) => `${literal(field)}: readValue(reader, d)`).join(', ');
+      createRow = compileFactory('readValue', `"use strict"; return function createRow(reader, depth) { const d = depth || 0; return { ${literalProps} }; };`)(readValue) as LayoutPlan['createRow'];
 
       const encodeColLoops = frozenFields.map((field) =>
         `  for (let i = 0; i < len; i++) writeValue(rows[i][${literal(field)}], writer);`
@@ -222,45 +292,45 @@ function compile(fields: readonly string[]): LayoutPlan {
         const prop = literal(field);
         return `  {
     const v0 = rows[0][${prop}];
-    let k = 0;
+    let k = ${ColumnKind.Mixed};
     if (typeof v0 === 'boolean') {
-      k = 1;
-      for (let i = 1; i < len; i++) { if (typeof rows[i][${prop}] !== 'boolean') { k = 0; break; } }
+      k = ${ColumnKind.Boolean};
+      for (let i = 1; i < len; i++) { if (typeof rows[i][${prop}] !== 'boolean') { k = ${ColumnKind.Mixed}; break; } }
     } else if (typeof v0 === 'number') {
-      let allInt = Number.isSafeInteger(v0);
-      k = 2;
+      let allInt = Number.isSafeInteger(v0) && !Object.is(v0, -0);
+      k = ${ColumnKind.VarInt};
       for (let i = 1; i < len; i++) {
         const v = rows[i][${prop}];
-        if (typeof v !== 'number') { k = 0; break; }
-        if (allInt && !Number.isSafeInteger(v)) allInt = false;
+        if (typeof v !== 'number') { k = ${ColumnKind.Mixed}; break; }
+        if (allInt && (!Number.isSafeInteger(v) || Object.is(v, -0))) allInt = false;
       }
-      if (k === 2 && !allInt) k = 3;
+      if (k === ${ColumnKind.VarInt} && !allInt) k = ${ColumnKind.Float64};
     } else if (typeof v0 === 'string') {
-      k = 4;
-      for (let i = 1; i < len; i++) { if (typeof rows[i][${prop}] !== 'string') { k = 0; break; } }
+      k = ${ColumnKind.String};
+      for (let i = 1; i < len; i++) { if (typeof rows[i][${prop}] !== 'string') { k = ${ColumnKind.Mixed}; break; } }
     } else if (v0 instanceof Date && Number.isFinite(v0.getTime())) {
-      k = 5;
+      k = ${ColumnKind.Date};
       for (let i = 1; i < len; i++) {
         const d = rows[i][${prop}];
-        if (!(d instanceof Date) || !Number.isFinite(d.getTime())) { k = 0; break; }
+        if (!(d instanceof Date) || !Number.isFinite(d.getTime())) { k = ${ColumnKind.Mixed}; break; }
       }
     }
     writer.u8(k);
-    if (k === 1) {
+    if (k === ${ColumnKind.Boolean}) {
       for (let i = 0; i < len; i += 8) {
         let byte = 0;
         const end = i + 8 < len ? i + 8 : len;
         for (let b = i; b < end; b++) { if (rows[b][${prop}]) byte |= 1 << (b - i); }
         writer.u8(byte);
       }
-    } else if (k === 2) {
+    } else if (k === ${ColumnKind.VarInt}) {
       for (let i = 0; i < len; i++) writeZigzagInt(rows[i][${prop}], writer);
-    } else if (k === 3) {
+    } else if (k === ${ColumnKind.Float64}) {
       writer.reserve(len * 8);
       for (let i = 0; i < len; i++) writer.f64(rows[i][${prop}]);
-    } else if (k === 4) {
+    } else if (k === ${ColumnKind.String}) {
       for (let i = 0; i < len; i++) writer.writeUtf8(rows[i][${prop}]);
-    } else if (k === 5) {
+    } else if (k === ${ColumnKind.Date}) {
       writer.reserve(len * 8);
       for (let i = 0; i < len; i++) writer.f64(rows[i][${prop}].getTime());
     } else {
@@ -274,9 +344,9 @@ function compile(fields: readonly string[]): LayoutPlan {
       decodeTypedColumns = compileFactory('readTypedColumn', `"use strict"; return function decodeTypedColumns(reader, count) {\n  const rows = new Array(count);\n${typedColDecls}\n  for (let i = 0; i < count; i++) rows[i] = { ${rowProps} };\n  return rows;\n};`)(readTypedColumn) as LayoutPlan['decodeTypedColumns'];
     } else {
       const decodeLines = frozenFields.map((field) => field === '__proto__'
-        ? `  Object.defineProperty(row, ${literal(field)}, { value: readValue(reader), enumerable: true, configurable: true, writable: true });`
-        : `  row[${literal(field)}] = readValue(reader);`).join('\n');
-      createRow = compileFactory('readValue', `"use strict"; return function createRow(reader) {\n  const row = {};\n${decodeLines}\n  return row;\n};`)(readValue) as LayoutPlan['createRow'];
+        ? `  Object.defineProperty(row, ${literal(field)}, { value: readValue(reader, d), enumerable: true, configurable: true, writable: true });`
+        : `  row[${literal(field)}] = readValue(reader, d);`).join('\n');
+      createRow = compileFactory('readValue', `"use strict"; return function createRow(reader, depth) {\n  const d = depth || 0;\n  const row = {};\n${decodeLines}\n  return row;\n};`)(readValue) as LayoutPlan['createRow'];
 
       const encodeColLoops = frozenFields.map((field) =>
         `  for (let i = 0; i < len; i++) writeValue(rows[i][${literal(field)}], writer);`
@@ -331,10 +401,10 @@ function compile(fields: readonly string[]): LayoutPlan {
       if (field === '__proto__') Object.defineProperty(row, field, { value, enumerable: true, configurable: true, writable: true });
       else row[field] = value;
     };
-    encodeRow = (row, writer) => { for (const field of frozenFields) writeValue(row[field], writer); };
-    createRow = (reader) => {
+    encodeRow = (row, writer, depth = 0) => { for (const field of frozenFields) writeValue(row[field], writer, depth); };
+    createRow = (reader, depth = 0) => {
       const row: Row = {};
-      for (const field of frozenFields) assign(row, field, readValue(reader));
+      for (const field of frozenFields) assign(row, field, readValue(reader, depth));
       return row;
     };
     encodeColumns = (rows, writer) => {
@@ -376,6 +446,7 @@ function compile(fields: readonly string[]): LayoutPlan {
     fields: frozenFields,
     fieldSet,
     schemaHash,
+    structHeaderBytes,
     encodeRow,
     createRow,
     encodeColumns,

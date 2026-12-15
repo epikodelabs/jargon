@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decode, decodeMany, defineSchema, encode, encodeMany } from '../src/index.js';
+import { decode, decodeMany, defineSchema, encode, encodeMany, type ObjectSchema } from '../src/index.js';
 
 type User = { id: number; name: string; active: boolean; extra?: unknown };
 const schema = defineSchema<User>(['id', 'name', 'active']);
@@ -195,6 +195,102 @@ describe('binary object codec', () => {
       ];
       const colView = encodeManyTo(list, writer, { schema, mode: 'columns' });
       expect(decodeMany<User>(colView, { schema })).toEqual(list);
+    });
+
+    it('encodes recursive [header][data] structs and homogeneous arrays by default with heterogeneous fallback', () => {
+      const payload = {
+        ints: [1, -2, 300, 4096],
+        flags: [true, false, true, true, false, false, true, false, true],
+        labels: ['alpha', 'beta', 'gamma'],
+        routes: [
+          { path: '/a', methods: ['GET'], auth: { required: true, roles: ['admin'] } },
+          { path: '/b', methods: ['POST', 'PUT'], auth: { required: false, roles: ['user'] } },
+          { path: '/c', methods: ['DELETE'], auth: { required: true, roles: ['admin', 'ops'] } },
+        ],
+        customMixed: [
+          { type: 'stdout', color: false },
+          { type: 'file', path: '/var/log/app.log', rotate: { keep: 7 } },
+          'raw-entry',
+          42,
+        ],
+      };
+
+      const bytes = encode(payload);
+      // "methods" appears only once in the payload for all 3 homogeneous route structs.
+      const buf = Buffer.from(bytes);
+      const firstIdx = buf.indexOf('methods');
+      expect(firstIdx).toBeGreaterThan(-1);
+      expect(buf.indexOf('methods', firstIdx + 1)).toBe(-1);
+
+      expect(decode(bytes)).toEqual(payload);
+    });
+
+    it('enforces maxDepth across recursive structs and struct arrays', () => {
+      let deep: Record<string, unknown> = { leaf: 1 };
+      for (let i = 0; i < 140; i++) deep = { child: deep };
+      expect(() => encode(deep)).toThrow(/depth/i);
+    });
+  });
+
+  describe('regressions', () => {
+    it('preserves leading BOM characters in string values and field names', () => {
+      const payload = {
+        '\uFEFFkey': '\uFEFFvalue',
+        nested: { '\uFEFFnested': '\uFEFFx' },
+        rows: [{ '\uFEFFfield': '\uFEFFrow' }],
+      };
+      expect(decode(encode(payload))).toEqual(payload);
+    });
+
+    it('preserves negative zero in scalars, arrays, and typed columns', () => {
+      const payload = { scalar: -0, list: [1, -0], mixed: [-0, 1.5] };
+      const out = decode<{ scalar: number; list: number[]; mixed: number[] }>(encode(payload));
+      expect(Object.is(out.scalar, -0)).toBe(true);
+      expect(Object.is(out.list[1], -0)).toBe(true);
+      expect(Object.is(out.mixed[0], -0)).toBe(true);
+
+      const rows = Array.from({ length: 5 }, (_, i) => ({ id: i, score: i === 1 ? -0 : i }));
+      const colSchema = defineSchema(['id', 'score']);
+      const colOut = decodeMany<{ id: number; score: number }>(
+        encodeMany(rows, { schema: colSchema, mode: 'columns' }),
+        { schema: colSchema },
+      );
+      expect(Object.is(colOut[1]!.score, -0)).toBe(true);
+    });
+
+    it('enforces decode limits even when header caches were warmed', () => {
+      const bytes = encode({ aa: 1, bb: 2, cc: 3 });
+      decode(bytes);
+      expect(() => decode(bytes, { limits: { maxFields: 2 } })).toThrow(/maxFields/);
+      expect(() => decode(bytes, { limits: { maxCollectionLength: 2 } })).toThrow(/limit/i);
+      expect(() => decode(bytes, { limits: { maxStringBytes: 1 } })).toThrow(/too long/i);
+
+      const nested = encode({ o: { aa: 1, bb: 2, cc: 3 } });
+      decode(nested);
+      expect(() => decode(nested, { limits: { maxFields: 2 } })).toThrow(/maxFields/);
+      expect(() => decode(nested, { limits: { maxCollectionLength: 2 } })).toThrow(/limit/i);
+      expect(() => decode(nested, { limits: { maxStringBytes: 1 } })).toThrow(/maxStringBytes/);
+
+      const structArray = encode({ r: [{ aa: 1, bb: 2, cc: 3 }, { aa: 4, bb: 5, cc: 6 }] });
+      decode(structArray);
+      expect(() => decode(structArray, { limits: { maxFields: 2 } })).toThrow(/maxFields/);
+      expect(() => decode(structArray, { limits: { maxStringBytes: 1 } })).toThrow(/maxStringBytes/);
+    });
+
+    it('validates schemaVersion before using the header write cache', () => {
+      expect(() => encode({ a: 1 }, { schemaVersion: 1.5 })).toThrow(/uint16/);
+      expect(() => encode({ a: 1 }, { schemaVersion: Number.NaN })).toThrow(/uint16/);
+
+      const mutableSchema = { fields: ['a'], version: 0 };
+      encode({ a: 1 }, { schema: mutableSchema as unknown as ObjectSchema<{ a: number }>, omitFieldNames: true });
+      mutableSchema.version = 0.5;
+      expect(() => encode({ a: 2 }, { schema: mutableSchema as unknown as ObjectSchema<{ a: number }> })).toThrow(/uint16/);
+    });
+
+    it('rejects bigints that exceed the decoder limit at encode time', () => {
+      expect(() => encode({ n: 2n ** 8200n })).toThrow(/BigInt is too large/);
+      const largest = 1n << 8191n;
+      expect(decode<{ n: bigint }>(encode({ n: largest })).n).toBe(largest);
     });
   });
 });

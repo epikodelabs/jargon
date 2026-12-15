@@ -1,4 +1,5 @@
 import { BinaryCodecError } from './errors.js';
+import { planForFields, readStructHeader } from './plan.js';
 import { Reader } from './reader.js';
 import { Writer } from './writer.js';
 import { readUtf8String, writeUtf8String } from './strings.js';
@@ -6,7 +7,8 @@ import { readUtf8String, writeUtf8String } from './strings.js';
 const enum Tag {
   Undefined = 0, Null = 1, False = 2, True = 3, Integer = 4, Float = 5,
   String = 6, Array = 7, Object = 8, Bytes = 9, Date = 10, BigInt = 11,
-  Float64Array = 12,
+  Float64Array = 12, IntArray = 13, StringArray = 14, BoolArray = 15,
+  StructArray = 16,
 }
 
 const ZIGZAG_MIN = -(2 ** 52);
@@ -28,11 +30,21 @@ export function writeZigzagInt(n: number, writer: Writer): void {
   writer.varuintBigInt(zigzag);
 }
 
+function keysMatchOrder(row: Record<string, unknown>, fields: readonly string[]): boolean {
+  const keys = Object.keys(row);
+  if (keys.length !== fields.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i] !== fields[i]) return false;
+  }
+  return true;
+}
+
 export function writeValue(value: unknown, writer: Writer, depth = 0): void {
   if (depth > 128) throw new BinaryCodecError('Maximum encode depth exceeded');
   const type = typeof value;
   if (type === 'number') {
     const n = value as number;
+    if (Object.is(n, -0)) { writer.u8(Tag.Float); writer.f64(n); return; }
     if ((n | 0) === n) {
       writer.u8(Tag.Integer);
       writer.varuint(((n << 1) ^ (n >> 31)) >>> 0);
@@ -58,21 +70,91 @@ export function writeValue(value: unknown, writer: Writer, depth = 0): void {
     if (value === null) { writer.u8(Tag.Null); return; }
     if (Array.isArray(value)) {
       const len = value.length;
-      if (len >= 16 && typeof value[0] === 'number') {
+      if (len === 0) {
+        writer.u8(Tag.Array);
+        writer.varuint(0);
+        return;
+      }
+      const v0 = value[0];
+      const t0 = typeof v0;
+      if (t0 === 'number') {
         let allNumbers = true;
-        let hasFloat = false;
-        for (let i = 0; i < len; i++) {
+        let allInt = Number.isSafeInteger(v0) && !Object.is(v0, -0);
+        for (let i = 1; i < len; i++) {
           const item = value[i];
           if (typeof item !== 'number') { allNumbers = false; break; }
-          if (!hasFloat && !Number.isInteger(item)) hasFloat = true;
+          if (allInt && (!Number.isSafeInteger(item) || Object.is(item, -0))) allInt = false;
         }
-        if (allNumbers && hasFloat) {
-          writer.u8(Tag.Float64Array);
-          writer.varuint(len);
-          writer.f64Values(value as readonly number[]);
+        if (allNumbers) {
+          if (allInt) {
+            writer.u8(Tag.IntArray);
+            writer.varuint(len);
+            for (let i = 0; i < len; i++) writeZigzagInt(value[i] as number, writer);
+          } else {
+            writer.u8(Tag.Float64Array);
+            writer.varuint(len);
+            writer.f64Values(value as readonly number[]);
+          }
           return;
         }
+      } else if (t0 === 'string') {
+        let allStrings = true;
+        for (let i = 1; i < len; i++) {
+          if (typeof value[i] !== 'string') { allStrings = false; break; }
+        }
+        if (allStrings) {
+          writer.u8(Tag.StringArray);
+          writer.varuint(len);
+          for (let i = 0; i < len; i++) writer.writeUtf8(value[i] as string);
+          return;
+        }
+      } else if (t0 === 'boolean') {
+        let allBools = true;
+        for (let i = 1; i < len; i++) {
+          if (typeof value[i] !== 'boolean') { allBools = false; break; }
+        }
+        if (allBools) {
+          writer.u8(Tag.BoolArray);
+          writer.varuint(len);
+          for (let i = 0; i < len; i += 8) {
+            let byte = 0;
+            const end = i + 8 < len ? i + 8 : len;
+            for (let b = i; b < end; b++) {
+              if (value[b]) byte |= 1 << (b - i);
+            }
+            writer.u8(byte);
+          }
+          return;
+        }
+      } else if (v0 !== null && t0 === 'object' && !Array.isArray(v0)) {
+        const proto0 = Object.getPrototypeOf(v0);
+        if (proto0 === Object.prototype || proto0 === null) {
+          const fields = Object.keys(v0 as object);
+          if (fields.length > 0) {
+            let sameShape = true;
+            for (let i = 1; i < len; i++) {
+              const el = value[i];
+              if (el === null || typeof el !== 'object' || Array.isArray(el)) { sameShape = false; break; }
+              const proto = Object.getPrototypeOf(el);
+              if (proto !== Object.prototype && proto !== null) { sameShape = false; break; }
+              if (!keysMatchOrder(el as Record<string, unknown>, fields)) { sameShape = false; break; }
+            }
+            if (sameShape) {
+              const plan = planForFields(fields);
+              const nextDepth = depth + 1;
+              if (nextDepth > 128) throw new BinaryCodecError('Maximum encode depth exceeded');
+              writer.u8(Tag.StructArray);
+              writer.bytes(plan.structHeaderBytes);
+              writer.varuint(len);
+              for (let i = 0; i < len; i++) {
+                plan.encodeRow(value[i] as Record<string, unknown>, writer, nextDepth);
+              }
+              return;
+            }
+          }
+        }
       }
+      // Fallback for heterogeneous / custom arrays: each element encodes its own header/tag.
       const nextDepth = depth + 1;
       writer.u8(Tag.Array); writer.varuint(len);
       for (let i = 0; i < len; i++) writeValue(value[i], writer, nextDepth);
@@ -81,14 +163,10 @@ export function writeValue(value: unknown, writer: Writer, depth = 0): void {
     const prototype = Object.getPrototypeOf(value);
     if (prototype === Object.prototype || prototype === null) {
       const keys = Object.keys(value as object);
-      const record = value as Record<string, unknown>;
-      const nextDepth = depth + 1;
-      writer.u8(Tag.Object); writer.varuint(keys.length);
-      for (let i = 0; i < keys.length; i++) {
-        const key = keys[i]!;
-        writeUtf8String(key, writer);
-        writeValue(record[key], writer, nextDepth);
-      }
+      const plan = planForFields(keys);
+      writer.u8(Tag.Object);
+      writer.bytes(plan.structHeaderBytes);
+      plan.encodeRow(value as Record<string, unknown>, writer, depth + 1);
       return;
     }
     if (value instanceof Date) {
@@ -106,7 +184,6 @@ export function writeValue(value: unknown, writer: Writer, depth = 0): void {
   }
   if (type === 'undefined') { writer.u8(Tag.Undefined); return; }
   if (type === 'bigint') {
-    writer.u8(Tag.BigInt);
     const big = value as bigint;
     const negative = big < 0n;
     let n = negative ? -big : big;
@@ -120,6 +197,8 @@ export function writeValue(value: unknown, writer: Writer, depth = 0): void {
       bigintScratch[count++] = Number(n & 0xffn);
       n >>= 8n;
     }
+    if (count > 1024) throw new BinaryCodecError('BigInt is too large');
+    writer.u8(Tag.BigInt);
     writer.u8(negative ? 1 : 0);
     writer.varuint(count);
     if (count > 0) writer.bytesFrom(bigintScratch, 0, count);
@@ -147,23 +226,8 @@ export function readValue(reader: Reader, depth = 0): unknown {
       return result;
     }
     case Tag.Object: {
-      const length = reader.varuint();
-      if (length > reader.limits.maxFields) throw new BinaryCodecError('Nested object exceeds maxFields');
-      reader.collectionLength(length, 2);
-      const result: Record<string, unknown> = {};
-      const nextDepth = depth + 1;
-      for (let i = 0; i < length; i++) {
-        const key = reader.readKeyString('String exceeds maxStringBytes', 'Invalid UTF-8 string');
-        if (Object.hasOwn(result, key)) throw new BinaryCodecError(`Duplicate object key: ${key}`);
-        const item = readValue(reader, nextDepth);
-        if (key === '__proto__') {
-          // Define explicitly so an own '__proto__' key is data, not a prototype setter.
-          Object.defineProperty(result, key, { value: item, enumerable: true, configurable: true, writable: true });
-        } else {
-          result[key] = item;
-        }
-      }
-      return result;
+      const plan = readStructHeader(reader);
+      return plan.createRow(reader, depth + 1);
     }
     case Tag.Bytes: {
       const length = reader.varuint();
@@ -186,6 +250,42 @@ export function readValue(reader: Reader, depth = 0): unknown {
       const result = new Array<number>(length);
       for (let i = 0; i < length; i++) result[i] = floats[i]!;
       return result;
+    }
+    case Tag.IntArray: {
+      const length = reader.varuint();
+      reader.collectionLength(length, 1);
+      const result = new Array<number>(length);
+      for (let i = 0; i < length; i++) result[i] = reader.zigzagInt();
+      return result;
+    }
+    case Tag.StringArray: {
+      const length = reader.varuint();
+      reader.collectionLength(length, 1);
+      const result = new Array<string>(length);
+      for (let i = 0; i < length; i++) {
+        result[i] = readUtf8String(reader, 'String exceeds maxStringBytes', 'Invalid UTF-8 string');
+      }
+      return result;
+    }
+    case Tag.BoolArray: {
+      const length = reader.varuint();
+      if (length > reader.limits.maxCollectionLength) throw new BinaryCodecError('Collection length exceeds limit');
+      const byteCount = (length + 7) >>> 3;
+      const bytes = reader.bytes(byteCount);
+      const result = new Array<boolean>(length);
+      for (let i = 0; i < length; i++) {
+        result[i] = ((bytes[i >>> 3]! >>> (i & 7)) & 1) !== 0;
+      }
+      return result;
+    }
+    case Tag.StructArray: {
+      const plan = readStructHeader(reader);
+      const count = reader.collectionLength(reader.varuint(), Math.max(1, plan.fields.length));
+      const rows = new Array<Record<string, unknown>>(count);
+      const nextDepth = depth + 1;
+      if (nextDepth > reader.limits.maxDepth) throw new BinaryCodecError('Maximum decode depth exceeded');
+      for (let i = 0; i < count; i++) rows[i] = plan.createRow(reader, nextDepth);
+      return rows;
     }
     default: throw new BinaryCodecError('Unknown value tag');
   }
