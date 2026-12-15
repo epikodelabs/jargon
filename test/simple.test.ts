@@ -507,6 +507,17 @@ function headerEnd(u8: Uint8Array): number {
   }
 }
 
+function headerHasComposite(u8: Uint8Array, end: number): boolean {
+  let p = 0;
+  while (p < end - 1) {
+    const type = u8[p++]!;
+    if (type === T.OBJECT || type === T.ARRAY) return true;
+    while (p < end && u8[p] !== 0) p++;
+    p++;
+  }
+  return false;
+}
+
 function parseHeader(u8: Uint8Array, end: number): HeaderField[] {
   const fields: HeaderField[] = [];
   const seen = new Set<string>();
@@ -848,8 +859,7 @@ function resolveDecoder(u8: Uint8Array): CompiledDecoder {
 export function decodeSimple(input: Uint8Array | ArrayBuffer): Record<string, unknown> {
   const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
   const end = headerEnd(u8);
-  const fields = parseHeader(u8, end);
-  if (fields.some((field) => field.type === T.OBJECT || field.type === T.ARRAY)) return decodeRecursive(u8);
+  if (headerHasComposite(u8, end)) return decodeRecursive(u8);
   const cached = lastDecoder;
   const decoder = cached !== null && matchesLastHeader(u8, cached) ? cached : resolveDecoder(u8);
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
