@@ -1,0 +1,1116 @@
+/// <reference types="jasmine" />
+jasmine.DEFAULT_TIMEOUT_INTERVAL = 60_000;
+
+// Simple schema-per-message format:
+//   header:  [type][utf8 name][0] ... [0]
+//   payload: values in header order
+// Type 0 terminates the field list, so every field type is non-zero.
+const enum T {
+  BOOL = 1,
+  I32 = 2,
+  F64 = 3,
+  STR = 4,
+}
+
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const ASCII_CHARS = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i));
+
+function readStr(u8: Uint8Array, start: number, length: number, td: TextDecoder): string {
+  if (length === 0) return '';
+  if (length <= 32) {
+    let ascii = true;
+    let out = '';
+    for (let i = 0; i < length; i++) {
+      const byte = u8[start + i]!;
+      if (byte >= 0x80) {
+        ascii = false;
+        break;
+      }
+      out += ASCII_CHARS[byte]!;
+    }
+    if (ascii) return out;
+  }
+  return td.decode(u8.subarray(start, start + length));
+}
+
+const MAX_STRING_BYTES = 0xffff;
+const MAX_CACHED_SHAPES = 256;
+const MAX_CACHED_DECODERS = 256;
+const MAX_FIELDS = 4096;
+const MAX_COLLECTION_LENGTH = 1_000_000;
+
+interface EncodeState {
+  buf: Uint8Array;
+  dv: DataView;
+  pos: number;
+}
+
+const initialBuffer = new Uint8Array(1024);
+const state: EncodeState = {
+  buf: initialBuffer,
+  dv: new DataView(initialBuffer.buffer),
+  pos: 0,
+};
+
+type GeneratedEncoder = (value: Record<string, unknown>) => boolean;
+type GeneratedManyEncoder = (rows: readonly Record<string, unknown>[]) => boolean;
+
+interface Shape {
+  readonly keys: readonly string[];
+  readonly types: readonly number[];
+  readonly header: Uint8Array;
+  encode: GeneratedEncoder | null;
+  encodeMany: GeneratedManyEncoder | null;
+}
+
+const shapeCache = new Map<string, Shape>();
+let lastShape: Shape | null = null;
+
+function valueType(value: unknown): number {
+  const type = typeof value;
+  if (type === 'boolean') return T.BOOL;
+  if (type === 'string') return T.STR;
+  if (type === 'number') {
+    return ((value as number) | 0) === value && !Object.is(value, -0) ? T.I32 : T.F64;
+  }
+  throw new TypeError(`Unsupported value type: ${type}`);
+}
+
+function grow(written: number, required: number): void {
+  let capacity = state.buf.byteLength * 2;
+  while (capacity < required) capacity *= 2;
+  const next = new Uint8Array(capacity);
+  next.set(state.buf.subarray(0, written));
+  state.buf = next;
+  state.dv = new DataView(next.buffer);
+}
+
+function buildShape(keys: readonly string[], types: readonly number[]): Shape {
+  const encodedNames: Uint8Array[] = new Array(keys.length);
+  let headerLength = 1;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (key.includes('\0')) throw new TypeError('Field names must not contain NUL');
+    const bytes = utf8Encoder.encode(key);
+    encodedNames[i] = bytes;
+    headerLength += 1 + bytes.byteLength + 1;
+  }
+  const header = new Uint8Array(headerLength);
+  let p = 0;
+  for (let i = 0; i < keys.length; i++) {
+    const bytes = encodedNames[i]!;
+    header[p++] = types[i]!;
+    header.set(bytes, p);
+    p += bytes.byteLength;
+    header[p++] = 0;
+  }
+  header[p] = 0;
+  const shape: Shape = { keys: [...keys], types: [...types], header, encode: null, encodeMany: null };
+  shape.encode = compileEncoder(shape);
+  return shape;
+}
+
+function shapeSignature(keys: readonly string[], types: readonly number[]): string {
+  let signature = '';
+  for (let i = 0; i < keys.length; i++) {
+    signature += String.fromCharCode(types[i]!) + keys[i]! + '\0';
+  }
+  return signature;
+}
+
+function getShapeWithTypes(keys: readonly string[], types: readonly number[]): Shape {
+  const signature = shapeSignature(keys, types);
+  let shape = shapeCache.get(signature);
+  if (shape === undefined) {
+    shape = buildShape(keys, types);
+    if (shapeCache.size >= MAX_CACHED_SHAPES) {
+      const oldest = shapeCache.keys().next().value;
+      if (oldest !== undefined) shapeCache.delete(oldest);
+    }
+    shapeCache.set(signature, shape);
+  }
+  lastShape = shape;
+  return shape;
+}
+
+function getShape(value: Record<string, unknown>, keys: string[]): Shape {
+  const types = new Array<number>(keys.length);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (key.includes('\0')) throw new TypeError('Field names must not contain NUL');
+    types[i] = valueType(value[key]);
+  }
+  return getShapeWithTypes(keys, types);
+}
+
+interface FieldCode {
+  readonly code: string;
+  readonly fixedBytes: number;
+  readonly stringCount: number;
+}
+
+function buildFieldCode(keys: readonly string[], types: readonly number[], validate: boolean): FieldCode {
+  let fixedBytes = 0;
+  let stringCount = 0;
+  const minBytes = types.map((type) => (type === T.BOOL ? 1 : type === T.I32 ? 4 : type === T.F64 ? 8 : 2));
+  const tailMinBytes = new Array<number>(types.length);
+  let runningMin = 0;
+  for (let i = types.length - 1; i >= 0; i--) {
+    tailMinBytes[i] = runningMin;
+    runningMin += minBytes[i]!;
+  }
+  const fields = types.map((type, i) => {
+    const prop = `o[${JSON.stringify(keys[i]!)}]`;
+    if (type === T.BOOL) {
+      fixedBytes += 1;
+      if (!validate) return `  v = ${prop};\n  buf[p++] = v ? 1 : 0;`;
+      return `  v = ${prop};
+  if (typeof v !== "boolean") return false;
+  buf[p++] = v ? 1 : 0;`;
+    }
+    if (type === T.I32) {
+      fixedBytes += 4;
+      if (!validate) return `  v = ${prop};\n  dv.setInt32(p, v, true); p += 4;`;
+      return `  v = ${prop};
+  if (typeof v !== "number" || (v | 0) !== v || Object.is(v, -0)) return false;
+  dv.setInt32(p, v, true); p += 4;`;
+    }
+    if (type === T.F64) {
+      fixedBytes += 8;
+      if (!validate) return `  v = ${prop};\n  dv.setFloat64(p, v, true); p += 8;`;
+      return `  v = ${prop};
+  if (typeof v !== "number") return false;
+  dv.setFloat64(p, v, true); p += 8;`;
+    }
+    stringCount++;
+    const tail = tailMinBytes[i]!;
+    const body = `  {
+    const s = v;
+    const len = s.length;
+    if (len > 65535) throw new RangeError('String exceeds uint16 byte length');
+    const start = p;
+    let q = start + 2;
+    if (q + len + ${tail} > buf.byteLength) { grow(start, q + len + ${tail}); buf = state.buf; dv = state.dv; }
+    let i = 0;
+    for (; i < len; i++) {
+      const c = s.charCodeAt(i);
+      if (c > 0x7f) break;
+      buf[q++] = c;
+    }
+    if (i === len) {
+      buf[start] = len & 0xff;
+      buf[start + 1] = len >>> 8;
+      p = q;
+    } else {
+      const maxB = len * 3;
+      if (start + 2 + maxB + ${tail} > buf.byteLength) { grow(q, start + 2 + maxB + ${tail}); buf = state.buf; dv = state.dv; }
+      const written = utf8Encoder.encodeInto(s.slice(i), buf.subarray(q)).written + i;
+      if (written > 65535) throw new RangeError('String exceeds uint16 byte length');
+      buf[start] = written & 0xff;
+      buf[start + 1] = written >>> 8;
+      p = start + 2 + written;
+    }
+  }`;
+    if (!validate) return `  v = ${prop};\n${body}`;
+    return `  v = ${prop};
+  if (typeof v !== "string") return false;
+${body}`;
+  }).join('\n');
+  return { code: fields, fixedBytes, stringCount };
+}
+
+function compileEncoder(shape: Shape): GeneratedEncoder | null {
+  const { keys, types, header } = shape;
+  const { code: fields, fixedBytes, stringCount } = buildFieldCode(keys, types, true);
+  const minTotal = header.byteLength + fixedBytes + stringCount * 2;
+  const source = `"use strict"; return function encode(o) {
+  const actual = Object.keys(o);
+  if (actual.length !== keys.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    if (actual[i] !== keys[i]) return false;
+  }
+  let buf = state.buf;
+  let dv = state.dv;
+  if (${minTotal} > buf.byteLength) { grow(0, ${minTotal}); buf = state.buf; dv = state.dv; }
+  buf.set(header, 0);
+  let p = ${header.byteLength};
+  let v;
+${fields}
+  state.pos = p;
+  return true;
+};`;
+  try {
+    return new Function('state', 'grow', 'utf8Encoder', 'header', 'keys', source)( // NOSONAR: field names are escaped
+      state, grow, utf8Encoder, header, shape.keys,
+    ) as GeneratedEncoder;
+  } catch {
+    // Runtime forbids new Function: fall back to the generic encoder path.
+    return null;
+  }
+}
+
+function compileManyEncoder(shape: Shape): GeneratedManyEncoder | null {
+  const { header } = shape;
+  const { code: fields, fixedBytes, stringCount } = buildFieldCode(shape.keys, shape.types, false);
+  const base = header.byteLength + 4;
+  const minRow = fixedBytes + stringCount * 2;
+  const source = `"use strict"; return function encodeMany(rows) {
+  const count = rows.length;
+  let buf = state.buf;
+  let dv = state.dv;
+  if (${base} > buf.byteLength) { grow(0, ${base}); buf = state.buf; dv = state.dv; }
+  buf.set(header, 0);
+  dv.setUint32(${header.byteLength}, count, true);
+  let p = ${base};
+  let v;
+  for (let r = 0; r < count; r++) {
+    const o = rows[r];
+    if (${minRow} > 0 && p + ${minRow} > buf.byteLength) { grow(p, p + ${minRow}); buf = state.buf; dv = state.dv; }
+${fields}
+  }
+  state.pos = p;
+  return true;
+};`;
+  try {
+    return new Function('state', 'grow', 'utf8Encoder', 'header', source)( // NOSONAR: field names are escaped
+      state, grow, utf8Encoder, header,
+    ) as GeneratedManyEncoder;
+  } catch {
+    // Runtime forbids new Function: fall back to the generic collection encoder.
+    return null;
+  }
+}
+
+function ensure(extra: number): void {
+  const needed = state.pos + extra;
+  if (needed <= state.buf.byteLength) return;
+  grow(state.pos, needed);
+}
+
+function writeValue(value: unknown, type: number): void {
+  if (type === T.BOOL) {
+    ensure(1);
+    state.buf[state.pos++] = (value as boolean) ? 1 : 0;
+    return;
+  }
+  if (type === T.I32) {
+    ensure(4);
+    state.dv.setInt32(state.pos, value as number, true);
+    state.pos += 4;
+    return;
+  }
+  if (type === T.F64) {
+    ensure(8);
+    state.dv.setFloat64(state.pos, value as number, true);
+    state.pos += 8;
+    return;
+  }
+  const string = value as string;
+  if (string.length > MAX_STRING_BYTES) {
+    throw new RangeError('String exceeds uint16 byte length');
+  }
+  const maxBytes = string.length * 3;
+  ensure(2 + maxBytes);
+  const { written } = utf8Encoder.encodeInto(string, state.buf.subarray(state.pos + 2, state.pos + 2 + maxBytes));
+  if (written > MAX_STRING_BYTES) {
+    throw new RangeError('String exceeds uint16 byte length');
+  }
+  const start = state.pos;
+  state.buf[start] = written & 0xff;
+  state.buf[start + 1] = written >>> 8;
+  state.pos = start + 2 + written;
+}
+
+/**
+ * Encodes a flat object. The returned view aliases an internal reusable buffer
+ * and is valid until the next encodeSimple() call; copy it to retain it.
+ */
+export function encodeSimple(value: Record<string, unknown>): Uint8Array {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('Expected a plain object');
+  }
+  const cached = lastShape;
+  if (cached !== null && cached.encode !== null && cached.encode(value)) {
+    return state.buf.subarray(0, state.pos);
+  }
+  const keys = Object.keys(value);
+  const shape = getShape(value, keys);
+  state.pos = 0;
+  ensure(shape.header.byteLength);
+  state.buf.set(shape.header, 0);
+  state.pos = shape.header.byteLength;
+  for (let i = 0; i < shape.keys.length; i++) {
+    writeValue(value[shape.keys[i]!], shape.types[i]!);
+  }
+  return state.buf.subarray(0, state.pos);
+}
+
+function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: string[]; types: number[] } {
+  const first = rows[0]!;
+  const keys = Object.keys(first);
+  const types = new Array<number>(keys.length).fill(0);
+  for (const row of rows) {
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+      throw new TypeError('encodeSimpleMany() expects plain objects');
+    }
+    const actual = Object.keys(row);
+    if (actual.length !== keys.length) {
+      throw new TypeError('encodeSimpleMany() requires homogeneous rows');
+    }
+    for (let i = 0; i < keys.length; i++) {
+      if (actual[i] !== keys[i]) {
+        throw new TypeError('encodeSimpleMany() requires homogeneous rows');
+      }
+      const type = valueType(row[keys[i]!]);
+      const current = types[i]!;
+      if (current === 0) {
+        types[i] = type;
+      } else if (current !== type) {
+        const numeric = (current === T.I32 || current === T.F64) && (type === T.I32 || type === T.F64);
+        if (!numeric) throw new TypeError('encodeSimpleMany() requires homogeneous value types');
+        types[i] = T.F64;
+      }
+    }
+  }
+  return { keys, types };
+}
+
+/**
+ * Encodes a homogeneous array of flat objects as one collection frame:
+ * [header][uint32 row count][row payloads]. Returns a view with the same
+ * lifetime rules as encodeSimple(). Rows must have identical keys and
+ * compatible value types (integers and floats may be mixed).
+ */
+export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Uint8Array {
+  if (!Array.isArray(values)) throw new TypeError('encodeSimpleMany() expects an array');
+  if (values.length > 0xffffffff) throw new RangeError('Too many rows');
+  if (values.length === 0) {
+    state.pos = 0;
+    ensure(5);
+    state.buf[0] = 0;
+    state.dv.setUint32(1, 0, true);
+    state.pos = 5;
+    return state.buf.subarray(0, 5);
+  }
+  const { keys, types } = inferManyShape(values);
+  const shape = getShapeWithTypes(keys, types);
+  if (shape.encodeMany === null) shape.encodeMany = compileManyEncoder(shape);
+  if (shape.encodeMany !== null) {
+    shape.encodeMany(values);
+    return state.buf.subarray(0, state.pos);
+  }
+  // Fallback when new Function is unavailable.
+  state.pos = 0;
+  ensure(shape.header.byteLength + 4);
+  state.buf.set(shape.header, 0);
+  state.dv.setUint32(shape.header.byteLength, values.length, true);
+  state.pos = shape.header.byteLength + 4;
+  for (const row of values) {
+    for (let i = 0; i < shape.keys.length; i++) {
+      writeValue(row[shape.keys[i]!], shape.types[i]!);
+    }
+  }
+  return state.buf.subarray(0, state.pos);
+}
+
+interface CompiledDecoder {
+  readonly header: Uint8Array;
+  readonly headerLength: number;
+  readonly decode: (dv: DataView, u8: Uint8Array, td: TextDecoder) => Record<string, unknown>;
+}
+
+interface HeaderField {
+  readonly type: number;
+  readonly name: string;
+}
+
+function headerEnd(u8: Uint8Array): number {
+  let p = 0;
+  const length = u8.byteLength;
+  for (;;) {
+    if (p >= length) throw new Error('Unterminated header');
+    const type = u8[p]!;
+    if (type === 0) return p + 1;
+    if (type > T.STR) throw new Error(`Unknown field type: ${type}`);
+    p++;
+    while (p < length && u8[p] !== 0) p++;
+    if (p >= length) throw new Error('Unterminated field name');
+    p++;
+  }
+}
+
+function parseHeader(u8: Uint8Array, end: number): HeaderField[] {
+  const fields: HeaderField[] = [];
+  const seen = new Set<string>();
+  let p = 0;
+  while (p < end - 1) {
+    const type = u8[p++]!;
+    const start = p;
+    while (u8[p] !== 0) p++;
+    let name: string;
+    try {
+      name = utf8Decoder.decode(u8.subarray(start, p));
+    } catch {
+      throw new Error('Invalid UTF-8 field name');
+    }
+    p++;
+    if (seen.has(name)) throw new Error(`Duplicate field name: ${name}`);
+    seen.add(name);
+    if (fields.length >= MAX_FIELDS) throw new Error('Too many fields');
+    fields.push({ type, name });
+  }
+  return fields;
+}
+
+function fieldKey(name: string): string {
+  const backslash = String.fromCharCode(92);
+  return JSON.stringify(name)
+    .split(String.fromCharCode(0x2028)).join(backslash + 'u2028')
+    .split(String.fromCharCode(0x2029)).join(backslash + 'u2029');
+}
+
+function compileClosureDecoder(fields: readonly HeaderField[], start: number): CompiledDecoder['decode'] {
+  return (dv, u8, td) => {
+    const out: Record<string, unknown> = {};
+    let p = start;
+    for (const { type, name } of fields) {
+      let value: unknown;
+      switch (type) {
+        case T.BOOL:
+          value = dv.getUint8(p++) === 1;
+          break;
+        case T.I32:
+          value = dv.getInt32(p, true);
+          p += 4;
+          break;
+        case T.F64:
+          value = dv.getFloat64(p, true);
+          p += 8;
+          break;
+        case T.STR: {
+          const length = dv.getUint16(p, true);
+          p += 2;
+          if (length > dv.byteLength - p) throw new Error('Truncated string');
+          value = readStr(u8, p, length, td);
+          p += length;
+          break;
+        }
+        default:
+          throw new Error(`Unknown field type: ${type}`);
+      }
+      if (name === '__proto__') {
+        Object.defineProperty(out, name, { value, enumerable: true, configurable: true, writable: true });
+      } else {
+        out[name] = value;
+      }
+    }
+    if (p !== dv.byteLength) throw new Error('Unexpected trailing bytes');
+    return out;
+  };
+}
+
+function decoderProperties(fields: readonly HeaderField[]): string {
+  return fields.map(({ type, name }) => {
+    const key = name === '__proto__' ? `[${fieldKey(name)}]` : fieldKey(name);
+    switch (type) {
+      case T.BOOL:
+        return `${key}: (dv.getUint8(p++) === 1)`;
+      case T.I32:
+        return `${key}: (p += 4, dv.getInt32(p - 4, true))`;
+      case T.F64:
+        return `${key}: (p += 8, dv.getFloat64(p - 8, true))`;
+      case T.STR:
+        return `${key}: (n = dv.getUint16(p, true), p += 2, n > dv.byteLength - p ? (() => { throw new Error('Truncated string'); })() : (q = p, p += n, readStr(u8, q, n, td)))`;
+      default:
+        throw new Error(`Unknown field type: ${type}`);
+    }
+  }).join(',\n');
+}
+
+function compileDecoder(fields: readonly HeaderField[], start: number): CompiledDecoder['decode'] {
+  const properties = decoderProperties(fields);
+
+  const source = `"use strict"; return function decode(dv, u8, td) {
+  let p = ${start};
+  let n = 0;
+  let q = 0;
+  const out = {
+${properties}
+  };
+  if (p !== dv.byteLength) throw new Error('Unexpected trailing bytes');
+  return out;
+};`;
+  try {
+    return new Function('readStr', source)(readStr) as CompiledDecoder['decode']; // NOSONAR: field names are escaped
+  } catch {
+    // Runtime forbids new Function (for example under strict CSP): use closure decoder.
+    return compileClosureDecoder(fields, start);
+  }
+}
+
+interface CompiledManyDecoder {
+  readonly header: Uint8Array;
+  readonly headerLength: number;
+  readonly decodeMany: (dv: DataView, u8: Uint8Array, td: TextDecoder) => Record<string, unknown>[];
+}
+
+function minRowBytes(fields: readonly HeaderField[]): number {
+  let total = 0;
+  for (const { type } of fields) {
+    if (type === T.BOOL) total += 1;
+    else if (type === T.I32) total += 4;
+    else if (type === T.F64) total += 8;
+    else if (type === T.STR) total += 2;
+    else throw new Error(`Unknown field type: ${type}`);
+  }
+  return total;
+}
+
+function compileClosureManyDecoder(
+  fields: readonly HeaderField[], start: number, minRow: number,
+): CompiledManyDecoder['decodeMany'] {
+  return (dv, u8, td) => {
+    let p = start;
+    if (p + 4 > dv.byteLength) throw new Error('Truncated collection count');
+    const count = dv.getUint32(p, true);
+    p += 4;
+    if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+    if (minRow > 0 && count > Math.floor((dv.byteLength - p) / minRow)) {
+      throw new Error('Collection length exceeds remaining input');
+    }
+    const out = new Array<Record<string, unknown>>(count);
+    for (let r = 0; r < count; r++) {
+      const row: Record<string, unknown> = {};
+      for (const { type, name } of fields) {
+        let value: unknown;
+        switch (type) {
+          case T.BOOL:
+            value = dv.getUint8(p++) === 1;
+            break;
+          case T.I32:
+            value = dv.getInt32(p, true);
+            p += 4;
+            break;
+          case T.F64:
+            value = dv.getFloat64(p, true);
+            p += 8;
+            break;
+          case T.STR: {
+            const length = dv.getUint16(p, true);
+            p += 2;
+            if (length > dv.byteLength - p) throw new Error('Truncated string');
+            value = readStr(u8, p, length, td);
+            p += length;
+            break;
+          }
+          default:
+            throw new Error(`Unknown field type: ${type}`);
+        }
+        if (name === '__proto__') {
+          Object.defineProperty(row, name, { value, enumerable: true, configurable: true, writable: true });
+        } else {
+          row[name] = value;
+        }
+      }
+      out[r] = row;
+    }
+    if (p !== dv.byteLength) throw new Error('Unexpected trailing bytes');
+    return out;
+  };
+}
+
+function compileManyDecoder(
+  fields: readonly HeaderField[], start: number, minRow: number,
+): CompiledManyDecoder['decodeMany'] {
+  const properties = decoderProperties(fields);
+  const source = `"use strict"; return function decodeMany(dv, u8, td) {
+  let p = ${start};
+  let n = 0;
+  let q = 0;
+  if (p + 4 > dv.byteLength) throw new Error('Truncated collection count');
+  const count = dv.getUint32(p, true);
+  p += 4;
+  if (count > ${MAX_COLLECTION_LENGTH}) throw new Error('Collection length exceeds limit');
+  if (${minRow} > 0 && count > Math.floor((dv.byteLength - p) / ${minRow})) throw new Error('Collection length exceeds remaining input');
+  const out = new Array(count);
+  for (let i = 0; i < count; i++) {
+    out[i] = {
+${properties}
+    };
+  }
+  if (p !== dv.byteLength) throw new Error('Unexpected trailing bytes');
+  return out;
+};`;
+  try {
+    return new Function('readStr', source)(readStr) as CompiledManyDecoder['decodeMany']; // NOSONAR: field names are escaped
+  } catch {
+    return compileClosureManyDecoder(fields, start, minRow);
+  }
+}
+
+const decoderCache = new Map<string, CompiledDecoder>();
+let lastDecoder: CompiledDecoder | null = null;
+
+function headerKey(u8: Uint8Array, length: number): string {
+  let key = '';
+  for (let i = 0; i < length; i++) key += String.fromCharCode(u8[i]!);
+  return key;
+}
+
+function matchesLastHeader(u8: Uint8Array, decoder: { readonly header: Uint8Array; readonly headerLength: number }): boolean {
+  if (u8.byteLength < decoder.headerLength) return false;
+  const header = decoder.header;
+  for (let i = 0; i < header.byteLength; i++) {
+    if (u8[i] !== header[i]) return false;
+  }
+  return true;
+}
+
+function resolveDecoder(u8: Uint8Array): CompiledDecoder {
+  const end = headerEnd(u8);
+  const key = headerKey(u8, end);
+  let decoder = decoderCache.get(key);
+  if (decoder === undefined) {
+    const fields = parseHeader(u8, end);
+    const decode = compileDecoder(fields, end);
+    decoder = { header: u8.slice(0, end), headerLength: end, decode };
+    if (decoderCache.size >= MAX_CACHED_DECODERS) {
+      const oldest = decoderCache.keys().next().value;
+      if (oldest !== undefined) decoderCache.delete(oldest);
+    }
+    decoderCache.set(key, decoder);
+  }
+  lastDecoder = decoder;
+  return decoder;
+}
+
+export function decodeSimple(input: Uint8Array | ArrayBuffer): Record<string, unknown> {
+  const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const cached = lastDecoder;
+  const decoder = cached !== null && matchesLastHeader(u8, cached) ? cached : resolveDecoder(u8);
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  return decoder.decode(dv, u8, utf8Decoder);
+}
+
+const manyDecoderCache = new Map<string, CompiledManyDecoder>();
+let lastManyDecoder: CompiledManyDecoder | null = null;
+
+function resolveManyDecoder(u8: Uint8Array): CompiledManyDecoder {
+  const end = headerEnd(u8);
+  const key = headerKey(u8, end);
+  let decoder = manyDecoderCache.get(key);
+  if (decoder === undefined) {
+    const fields = parseHeader(u8, end);
+    const rowBytes = minRowBytes(fields);
+    const decodeMany = compileManyDecoder(fields, end, rowBytes);
+    decoder = { header: u8.slice(0, end), headerLength: end, decodeMany };
+    if (manyDecoderCache.size >= MAX_CACHED_DECODERS) {
+      const oldest = manyDecoderCache.keys().next().value;
+      if (oldest !== undefined) manyDecoderCache.delete(oldest);
+    }
+    manyDecoderCache.set(key, decoder);
+  }
+  lastManyDecoder = decoder;
+  return decoder;
+}
+
+export function decodeSimpleMany(input: Uint8Array | ArrayBuffer): Record<string, unknown>[] {
+  const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const cached = lastManyDecoder;
+  const decoder = cached !== null && matchesLastHeader(u8, cached) ? cached : resolveManyDecoder(u8);
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  return decoder.decodeMany(dv, u8, utf8Decoder);
+}
+
+describe('simple schema-header encoder', () => {
+  it('round-trips supported types and shapes', () => {
+    const samples: Record<string, unknown>[] = [
+      {},
+      { active: true, count: -42, score: 98.75, name: 'Ada Lovelace' },
+      { min: -0x80000000, max: 0x7fffffff, big: 2 ** 40, neg: -0, nan: Number.NaN, inf: Infinity },
+      { empty: '', unicode: 'héllo — 世界 🚀', emoji: '👩‍👩‍👧‍👦' },
+    ];
+    for (const sample of samples) {
+      const decoded = decodeSimple(encodeSimple(sample));
+      expect(Object.keys(decoded)).toEqual(Object.keys(sample));
+      for (const key of Object.keys(sample)) {
+        const expected = sample[key];
+        if (typeof expected === 'number' && Number.isNaN(expected)) {
+          expect(Number.isNaN(decoded[key])).toBe(true);
+        } else {
+          expect(Object.is(decoded[key], expected)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('reuses cached shapes and handles value-dependent type changes', () => {
+    const rows = Array.from({ length: 10 }, (_, i) => ({
+      id: i,
+      name: `user-${i}`,
+      active: i % 2 === 0,
+      score: i === 4 ? 1.5 : i,
+    }));
+    for (const row of rows) {
+      expect(decodeSimple(encodeSimple(row))).toEqual(row);
+    }
+    const alternating = [{ id: 1 }, { id: 1.5 }, { id: 2 }, { id: 2.25 }, { id: 1 }];
+    for (const row of alternating) {
+      expect(decodeSimple(encodeSimple(row))).toEqual(row);
+    }
+  });
+
+  it('rejects unsupported values and NUL field names on encode', () => {
+    expect(() => encodeSimple({ nested: {} })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ list: [] })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ nil: null })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ missing: undefined })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ big: 1n })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ 'bad\0name': 1 })).toThrowError(/NUL/);
+    expect(() => encodeSimple({ long: 'x'.repeat(65536) })).toThrowError(/uint16/);
+    expect(() => encodeSimple({ long: 'é'.repeat(40000) })).toThrowError(/uint16/);
+  });
+
+  it('handles awkward and dangerous field names safely', () => {
+    const payload: Record<string, unknown> = {
+      'a"b': 1,
+      'back\\slash': 'x',
+      'line\nbreak': true,
+      'ключ': 2.5,
+      'constructor': 'ok',
+    };
+    Object.defineProperty(payload, '__proto__', {
+      value: 'proto-data', enumerable: true, configurable: true, writable: true,
+    });
+    const encoded = encodeSimple(payload);
+    const decoded = decodeSimple(encoded);
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+    expect(Object.hasOwn(decoded, '__proto__')).toBe(true);
+    expect(decoded['__proto__']).toBe('proto-data');
+    expect(decoded['a"b']).toBe(1);
+    expect(decoded['line\nbreak']).toBe(true);
+
+    // Hand-crafted header with code-injection-looking field name must stay data.
+    const injection = 'x"] = (globalThis.__simplePwned = true); //';
+    const header = new Uint8Array([T.I32, ...utf8Encoder.encode(injection), 0, 0]);
+    const frame = new Uint8Array(header.byteLength + 4);
+    frame.set(header);
+    new DataView(frame.buffer).setInt32(header.byteLength, 123, true);
+    const result = decodeSimple(frame);
+    expect((globalThis as Record<string, unknown>).__simplePwned).toBeUndefined();
+    expect(result[injection]).toBe(123);
+  });
+
+  it('rejects malformed headers and truncated or trailing payloads', () => {
+    expect(() => decodeSimple(new Uint8Array([]))).toThrowError(/Unterminated/);
+    expect(() => decodeSimple(new Uint8Array([T.I32, 0x61]))).toThrowError(/Unterminated/);
+    expect(() => decodeSimple(new Uint8Array([9, 0x61, 0, 0]))).toThrowError(/Unknown field type/);
+    expect(() => decodeSimple(new Uint8Array([T.I32, 0x61, 0, 0]))).toThrowError();
+    const valid = encodeSimple({ a: 1, s: 'ok' }).slice();
+    expect(() => decodeSimple(valid.subarray(0, valid.byteLength - 1))).toThrowError();
+    const trailing = new Uint8Array(valid.byteLength + 1);
+    trailing.set(valid);
+    expect(() => decodeSimple(trailing)).toThrowError(/trailing/);
+    const duplicate = new Uint8Array([T.I32, 0x61, 0, T.I32, 0x61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(() => decodeSimple(duplicate)).toThrowError(/Duplicate/);
+    // Invalid UTF-8 in a field name.
+    expect(() => decodeSimple(new Uint8Array([T.I32, 0xff, 0, 0]))).toThrowError();
+    // String length larger than remaining bytes.
+    const badString = new Uint8Array([T.STR, 0x73, 0, 0, 0xff, 0xff, 0x61]);
+    expect(() => decodeSimple(badString)).toThrowError();
+  });
+
+  it('grows buffers safely when a string is followed by fixed-size fields', () => {
+    const payload = { text: 'x'.repeat(2000), count: 7, score: 2.5, flag: true };
+    expect(decodeSimple(encodeSimple(payload))).toEqual(payload);
+
+    const rows = Array.from({ length: 20 }, (_, i) => ({
+      text: `${i}-${'x'.repeat(150)}`,
+      count: i,
+      score: i + 0.5,
+      flag: i % 2 === 0,
+    }));
+    expect(decodeSimpleMany(encodeSimpleMany(rows))).toEqual(rows);
+  });
+
+  it('preserves own enumerable property semantics when checking cached shapes', () => {
+    const inherited = Object.create({ inherited: true }) as Record<string, unknown>;
+    inherited.id = 1;
+    const encoded = encodeSimple(inherited);
+    const decoded = decodeSimple(encoded);
+    expect(Object.keys(decoded)).toEqual(['id']);
+    expect(decoded.id).toBe(1);
+    expect(Object.hasOwn(decoded, 'inherited')).toBe(false);
+
+    const sameKeysDifferentOrder = { name: 'Ada', id: 1 };
+    const first = { id: 1, name: 'Ada' };
+    encodeSimple(first);
+    expect(decodeSimple(encodeSimple(sameKeysDifferentOrder))).toEqual(sameKeysDifferentOrder);
+  });
+
+  it('round-trips homogeneous collections in one frame', () => {
+    const rows = Array.from({ length: 25 }, (_, i) => ({
+      id: i + 1,
+      score: i % 5 === 0 ? i : i * 1.5,
+      active: i % 2 === 0,
+      label: i % 3 === 0 ? `значение-${i}` : `row-${i}`,
+    }));
+    const frame = encodeSimpleMany(rows).slice();
+    expect(decodeSimpleMany(frame)).toEqual(rows);
+    expect(Object.keys(decodeSimpleMany(frame)[0]!)).toEqual(['id', 'score', 'active', 'label']);
+
+    expect(decodeSimpleMany(encodeSimpleMany([]))).toEqual([]);
+
+    expect(() => encodeSimpleMany([{ a: 1 }, { a: 'x' }])).toThrowError(/homogeneous/);
+    expect(() => encodeSimpleMany([{ a: 1 }, { b: 1 }])).toThrowError(/homogeneous/);
+    expect(() => encodeSimpleMany([{ a: 1 }, { a: 1, b: 2 }])).toThrowError(/homogeneous/);
+  });
+
+  it('rejects malformed collection frames', () => {
+    const rows = [{ id: 1, name: 'a' }, { id: 2, name: 'b' }];
+    const frame = encodeSimpleMany(rows).slice();
+    expect(() => decodeSimpleMany(frame.subarray(0, frame.byteLength - 1))).toThrowError();
+    const trailing = new Uint8Array(frame.byteLength + 1);
+    trailing.set(frame);
+    expect(() => decodeSimpleMany(trailing)).toThrowError(/trailing/);
+    // Count claims more rows than the payload can hold.
+    const inflated = new Uint8Array(frame);
+    // Header: [I32,'id',0] + [STR,'name',0] + final 0 = 11 bytes, then uint32 count.
+    new DataView(inflated.buffer).setUint32(11, 1_000_000, true);
+    expect(() => decodeSimpleMany(inflated)).toThrowError(/remaining input/);
+  });
+
+  it('benchmarks binary codec against JSON by workload category (informational)', () => {
+    // The flat simple encoder supports primitive fields only, so nested
+    // objects are intentionally not part of this matrix.
+    type FieldKind = 'ascii' | 'unicode' | 'numeric' | 'mixed';
+    interface BenchRow {
+      category: string;
+      workload: string;
+      items: number;
+      'bin batch/s': number | string;
+      'JSON batch/s': number | string;
+      'bin obj/s': number | string;
+      'JSON obj/s': number | string;
+      speedup: string;
+      'bin B/obj': number | string;
+      'JSON B/obj': number | string;
+    }
+    const results: BenchRow[] = [];
+    const ROUNDS = 5;
+
+    const makeObject = (kind: FieldKind, fieldCount: number, index: number): Record<string, unknown> => {
+      const value: Record<string, unknown> = {};
+      for (let i = 0; i < fieldCount; i++) {
+        const key = `f${i}`;
+        if (kind === 'ascii') value[key] = `text-${index}-${i}`;
+        else if (kind === 'unicode') value[key] = `значение-${index}-${i}-世界`;
+        else if (kind === 'numeric') value[key] = i % 2 === 0 ? index * 31 + i : (index + i) * 1.25;
+        else if (i % 4 === 0) value[key] = index % 2 === 0;
+        else if (i % 4 === 1) value[key] = index * 13 + i;
+        else if (i % 4 === 2) value[key] = (index + i) * 0.5;
+        else value[key] = `row-${index}-${i}`;
+      }
+      return value;
+    };
+
+    const makeRows = (kind: FieldKind, fieldCount: number, rowCount: number): Record<string, unknown>[] =>
+      Array.from({ length: rowCount }, (_, i) => makeObject(kind, fieldCount, i));
+
+    let sink: unknown;
+    const time = (fn: () => unknown, iterations: number): number => {
+      const start = performance.now();
+      let result: unknown;
+      for (let i = 0; i < iterations; i++) result = fn();
+      sink = result;
+      return performance.now() - start;
+    };
+
+    const median = (values: number[]): number => {
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted[sorted.length >> 1]!;
+    };
+
+    // Warm both callbacks, then alternate execution order across rounds.
+    const measurePair = (binary: () => unknown, json: () => unknown, iterations: number): [number, number] => {
+      const warmup = Math.min(500, Math.max(10, iterations));
+      for (let i = 0; i < warmup; i++) {
+        sink = binary();
+        sink = json();
+      }
+      const binaryTimes: number[] = [];
+      const jsonTimes: number[] = [];
+      for (let round = 0; round < ROUNDS; round++) {
+        if (round % 2 === 0) {
+          binaryTimes.push(time(binary, iterations));
+          jsonTimes.push(time(json, iterations));
+        } else {
+          jsonTimes.push(time(json, iterations));
+          binaryTimes.push(time(binary, iterations));
+        }
+      }
+      return [median(binaryTimes), median(jsonTimes)];
+    };
+
+    const utf8Bytes = (text: string): number => utf8Encoder.encode(text).byteLength;
+
+    const speedupText = (binaryOps: number, jsonOps: number): string => {
+      const ratio = binaryOps / jsonOps;
+      return ratio >= 1 ? `${ratio.toFixed(2)}x faster` : `${(1 / ratio).toFixed(2)}x slower`;
+    };
+
+    const report = (
+      category: string, workload: string, items: number, iterations: number,
+      binary: () => unknown, json: () => unknown, binaryBytes: number | null, jsonBytes: number | null,
+    ): void => {
+      const [binaryMs, jsonMs] = measurePair(binary, json, iterations);
+      const binaryBatches = iterations * 1000 / binaryMs;
+      const jsonBatches = iterations * 1000 / jsonMs;
+      results.push({
+        category,
+        workload,
+        items,
+        'bin batch/s': Math.round(binaryBatches),
+        'JSON batch/s': Math.round(jsonBatches),
+        'bin obj/s': Math.round(binaryBatches * items),
+        'JSON obj/s': Math.round(jsonBatches * items),
+        speedup: speedupText(binaryBatches, jsonBatches),
+        'bin B/obj': binaryBytes === null ? '-' : Number((binaryBytes / items).toFixed(2)),
+        'JSON B/obj': jsonBytes === null ? '-' : Number((jsonBytes / items).toFixed(2)),
+      });
+    };
+
+    const sizes = [3, 6, 12, 30];
+    const singleCases: { label: string; kind: FieldKind; fields: number }[] = [
+      ...sizes.map((fields) => ({ label: `${fields} mixed fields`, kind: 'mixed' as const, fields })),
+      { label: '6 ascii fields', kind: 'ascii', fields: 6 },
+      { label: '6 unicode fields', kind: 'unicode', fields: 6 },
+      { label: '6 numeric fields', kind: 'numeric', fields: 6 },
+    ];
+
+    // 1. Single object: warm layout for each supported value category/size.
+    for (const { label, kind, fields } of singleCases) {
+      const sample = makeObject(kind, fields, 1);
+      const encoded = encodeSimple(sample).slice();
+      const json = JSON.stringify(sample);
+      const binaryBytes = encoded.byteLength;
+      const jsonBytes = utf8Bytes(json);
+      expect(decodeSimple(encoded)).toEqual(sample);
+      report('single object', `${label} encode`, 1, 2000,
+        () => encodeSimple(sample), () => JSON.stringify(sample), binaryBytes, jsonBytes);
+      report('single object', `${label} decode`, 1, 2000,
+        () => decodeSimple(encoded), () => JSON.parse(json), binaryBytes, jsonBytes);
+      report('single object', `${label} round trip`, 1, 2000,
+        () => decodeSimple(encodeSimple(sample)), () => JSON.parse(JSON.stringify(sample)), binaryBytes, jsonBytes);
+    }
+
+    // 2. Repeated objects: independent frames with reusable layouts compared
+    // against per-row JSON operations rather than one JSON array parse/stringify.
+    const repeatedRows = makeRows('mixed', 6, 1000);
+    const repeatedEncoded = repeatedRows.map((row) => encodeSimple(row).slice());
+    const repeatedJsonStrings = repeatedRows.map((row) => JSON.stringify(row));
+    const repeatedBinaryBytes = repeatedEncoded.reduce((sum, bytes) => sum + bytes.byteLength, 0);
+    const repeatedJsonBytes = repeatedJsonStrings.reduce((sum, text) => sum + utf8Bytes(text), 0);
+    report('repeated objects', '1000 rows encode (per-row frames)', 1000, 10,
+      () => { for (const row of repeatedRows) encodeSimple(row); },
+      () => { for (const row of repeatedRows) JSON.stringify(row); },
+      repeatedBinaryBytes, repeatedJsonBytes);
+    report('repeated objects', '1000 rows decode (per-row frames)', 1000, 10,
+      () => repeatedEncoded.map((bytes) => decodeSimple(bytes)),
+      () => repeatedJsonStrings.map((text) => JSON.parse(text)),
+      repeatedBinaryBytes, repeatedJsonBytes);
+    report('repeated objects', '1000 rows round trip (per-row)', 1000, 10,
+      () => { for (const row of repeatedRows) decodeSimple(encodeSimple(row)); },
+      () => { for (const row of repeatedRows) JSON.parse(JSON.stringify(row)); },
+      repeatedBinaryBytes, repeatedJsonBytes);
+
+    // 3. Collection: one binary collection frame vs one JSON array string.
+    for (const fields of sizes) {
+      const rows = makeRows('mixed', fields, 1000);
+      const frame = encodeSimpleMany(rows).slice();
+      const json = JSON.stringify(rows);
+      const binaryBytes = frame.byteLength;
+      const jsonBytes = utf8Bytes(json);
+      expect(decodeSimpleMany(frame)).toEqual(rows);
+      report('collection frame', `${fields} fields encode`, 1000, 10,
+        () => encodeSimpleMany(rows), () => JSON.stringify(rows), binaryBytes, jsonBytes);
+      report('collection frame', `${fields} fields decode`, 1000, 10,
+        () => decodeSimpleMany(frame), () => JSON.parse(json), binaryBytes, jsonBytes);
+      report('collection frame', `${fields} fields round trip`, 1000, 10,
+        () => decodeSimpleMany(encodeSimpleMany(rows)), () => JSON.parse(JSON.stringify(rows)), binaryBytes, jsonBytes);
+    }
+
+    // 4. Retained output: copying the borrowed view into independent bytes.
+    {
+      const sample = makeObject('mixed', 6, 1);
+      const retained = encodeSimple(sample).slice();
+      const json = JSON.stringify(sample);
+      report('retained output', 'single object encode + copy', 1, 2000,
+        () => encodeSimple(sample).slice(), () => JSON.stringify(sample), retained.byteLength, utf8Bytes(json));
+      report('retained output', 'single object retained round trip', 1, 2000,
+        () => decodeSimple(encodeSimple(sample).slice()), () => JSON.parse(JSON.stringify(sample)), retained.byteLength, utf8Bytes(json));
+
+      const rows = makeRows('mixed', 6, 1000);
+      const frame = encodeSimpleMany(rows).slice();
+      const jsonRows = JSON.stringify(rows);
+      report('retained output', 'collection encode + copy', 1000, 10,
+        () => encodeSimpleMany(rows).slice(), () => JSON.stringify(rows), frame.byteLength, utf8Bytes(jsonRows));
+    }
+
+    // 5. Cold encoding: a fresh layout each operation forces shape discovery
+    // and generated-code compilation. No warmup is performed for this category.
+    {
+      const COLD_LAYOUTS = 100;
+      const coldSets = Array.from({ length: ROUNDS }, (_, round) =>
+        Array.from({ length: COLD_LAYOUTS }, (_, i) => {
+          const value: Record<string, unknown> = {};
+          const seed = round * COLD_LAYOUTS + i;
+          for (let f = 0; f < 6; f++) {
+            const key = `c${seed}_f${f}`;
+            if (f % 4 === 0) value[key] = seed % 2 === 0;
+            else if (f % 4 === 1) value[key] = seed * 13 + f;
+            else if (f % 4 === 2) value[key] = (seed + f) * 0.5;
+            else value[key] = `row-${seed}-${f}`;
+          }
+          return value;
+        }));
+      const binaryTimes: number[] = [];
+      const jsonTimes: number[] = [];
+      for (let round = 0; round < ROUNDS; round++) {
+        const set = coldSets[round]!;
+        const orders = round % 2 === 0 ? ['binary', 'json'] : ['json', 'binary'];
+        for (const order of orders) {
+          const start = performance.now();
+          if (order === 'binary') {
+            for (let i = 0; i < set.length; i++) encodeSimple(set[i]!);
+          } else {
+            for (let i = 0; i < set.length; i++) JSON.stringify(set[i]);
+          }
+          const elapsed = performance.now() - start;
+          (order === 'binary' ? binaryTimes : jsonTimes).push(elapsed);
+        }
+      }
+      const binaryOps = COLD_LAYOUTS * 1000 / median(binaryTimes);
+      const jsonOps = COLD_LAYOUTS * 1000 / median(jsonTimes);
+      results.push({
+        category: 'cold encode',
+        workload: '6 mixed fields, fresh layout each op',
+        items: 1,
+        'bin batch/s': Math.round(binaryOps),
+        'JSON batch/s': Math.round(jsonOps),
+        'bin obj/s': Math.round(binaryOps),
+        'JSON obj/s': Math.round(jsonOps),
+        speedup: speedupText(binaryOps, jsonOps),
+        'bin B/obj': '-',
+        'JSON B/obj': '-',
+      });
+    }
+
+    expect(sink).toBeDefined();
+    console.table(results);
+    console.log('Notes: batches/s count whole operations; obj/s = batches/s * items.');
+    console.log('Warm caches unless marked cold. Row encode paths use zero-copy views except retained output.');
+    console.log('Nested objects are unsupported by this flat encoder; allocation/GC counts are not measured.');
+  });
+});

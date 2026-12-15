@@ -3,7 +3,7 @@
     "target": "ES2022", "module": "NodeNext", "moduleResolution": "NodeNext",
     "declaration": true, "declarationMap": true, "sourceMap": true,
     "strict": true, "noUncheckedIndexedAccess": true, "exactOptionalPropertyTypes": true,
-    "outDir": "dist", "rootDir": "src", "skipLibCheck": true
+    "outDir": "dist", "rootDir": "src", "skipLibCheck": true, "types": ["jasmine"]
   },
   "include": ["src/**/*.ts"]
 }
