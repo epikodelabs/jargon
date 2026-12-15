@@ -3,7 +3,7 @@
   "testDirs": ["test"],
   "exclude": ["**/node_modules/**"],
   "preserveOutputs": false,
-  "outDir": ".testify-out",
+  "outDir": "dist/.testify-out",
   "browser": "node",
   "headless": true,
   "coverage": false,
