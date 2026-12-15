@@ -1,0 +1,206 @@
+{
+  "generatedAt": "2026-12-15T05:11:48.553Z",
+  "runtime": {
+    "node": "v22.22.3",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "config": {
+    "sampleMs": 100,
+    "samples": 7,
+    "warmups": 2,
+    "sizes": [
+      1,
+      100,
+      1000,
+      10000
+    ]
+  },
+  "note": "Microbenchmark; run on an otherwise idle machine. Compare encode with stringify and decode with parse. JSON and binary formats have different semantic coverage.",
+  "results": [
+    {
+      "objects": 1,
+      "sizes": {
+        "json": 213,
+        "tuples": 181,
+        "columns": 181
+      },
+      "results": [
+        {
+          "name": "JSON stringify",
+          "msPerCall": 0.0014975999999999985,
+          "opsPerSecond": 667735.0427350434,
+          "mibPerSecond": 135.63877496963906
+        },
+        {
+          "name": "JSON parse",
+          "msPerCall": 0.0019611000000000016,
+          "opsPerSecond": 509917.90321758157,
+          "mibPerSecond": 103.58096445593345
+        },
+        {
+          "name": "Binary tuples encode",
+          "msPerCall": 0.005125099999999989,
+          "opsPerSecond": 195118.14403621433,
+          "mibPerSecond": 33.68032843642692
+        },
+        {
+          "name": "Binary tuples decode",
+          "msPerCall": 0.008324999999999989,
+          "opsPerSecond": 120120.12012012028,
+          "mibPerSecond": 20.734540693036813
+        },
+        {
+          "name": "Binary columns encode",
+          "msPerCall": 0.0051661,
+          "opsPerSecond": 193569.61731286658,
+          "mibPerSecond": 33.41302941668401
+        },
+        {
+          "name": "Binary columns decode",
+          "msPerCall": 0.007489599999999996,
+          "opsPerSecond": 133518.4789574878,
+          "mibPerSecond": 23.047299090676585
+        }
+      ]
+    },
+    {
+      "objects": 100,
+      "sizes": {
+        "json": 21847,
+        "tuples": 13028,
+        "columns": 13028
+      },
+      "results": [
+        {
+          "name": "JSON stringify",
+          "msPerCall": 0.09208209999999997,
+          "opsPerSecond": 1085987.396030282,
+          "mibPerSecond": 22626.463547776766
+        },
+        {
+          "name": "JSON parse",
+          "msPerCall": 0.1393369080779946,
+          "opsPerSecond": 717684.9363129578,
+          "mibPerSecond": 14952.91023600501
+        },
+        {
+          "name": "Binary tuples encode",
+          "msPerCall": 0.19428485436893222,
+          "opsPerSecond": 514708.1604730113,
+          "mibPerSecond": 6394.975580828086
+        },
+        {
+          "name": "Binary tuples decode",
+          "msPerCall": 0.34571310344827627,
+          "opsPerSecond": 289257.1875423908,
+          "mibPerSecond": 3593.866957952754
+        },
+        {
+          "name": "Binary columns encode",
+          "msPerCall": 0.18755524344569308,
+          "opsPerSecond": 533176.2427050202,
+          "mibPerSecond": 6624.43169590092
+        },
+        {
+          "name": "Binary columns decode",
+          "msPerCall": 0.34544054982818057,
+          "opsPerSecond": 289485.4123227259,
+          "mibPerSecond": 3596.7025296597226
+        }
+      ]
+    },
+    {
+      "objects": 1000,
+      "sizes": {
+        "json": 221388,
+        "tuples": 132265,
+        "columns": 132265
+      },
+      "results": [
+        {
+          "name": "JSON stringify",
+          "msPerCall": 1.038873195876289,
+          "opsPerSecond": 962581.3852637718,
+          "mibPerSecond": 203231.78073957053
+        },
+        {
+          "name": "JSON parse",
+          "msPerCall": 1.3606121621621634,
+          "opsPerSecond": 734963.2965288868,
+          "mibPerSecond": 155174.30714791984
+        },
+        {
+          "name": "Binary tuples encode",
+          "msPerCall": 1.930578846153839,
+          "opsPerSecond": 517979.3625068627,
+          "mibPerSecond": 65336.74276539821
+        },
+        {
+          "name": "Binary tuples decode",
+          "msPerCall": 3.450241379310369,
+          "opsPerSecond": 289834.7941673226,
+          "mibPerSecond": 36559.10401395885
+        },
+        {
+          "name": "Binary columns encode",
+          "msPerCall": 1.89074905660378,
+          "opsPerSecond": 528890.915749671,
+          "mibPerSecond": 66713.10135996842
+        },
+        {
+          "name": "Binary columns decode",
+          "msPerCall": 3.4214833333333443,
+          "opsPerSecond": 292270.89615127846,
+          "mibPerSecond": 36866.388396691174
+        }
+      ]
+    },
+    {
+      "objects": 10000,
+      "sizes": {
+        "json": 2243914,
+        "tuples": 1344431,
+        "columns": 1344431
+      },
+      "results": [
+        {
+          "name": "JSON stringify",
+          "msPerCall": 12.23093333333337,
+          "opsPerSecond": 817599.0930100704,
+          "mibPerSecond": 1749631.9305349342
+        },
+        {
+          "name": "JSON parse",
+          "msPerCall": 14.486400000000035,
+          "opsPerSecond": 690302.6286724083,
+          "mibPerSecond": 1477222.1877239402
+        },
+        {
+          "name": "Binary tuples encode",
+          "msPerCall": 20.456600000000254,
+          "opsPerSecond": 488839.7876479902,
+          "mibPerSecond": 626765.5988191367
+        },
+        {
+          "name": "Binary tuples decode",
+          "msPerCall": 46.28416666666635,
+          "opsPerSecond": 216056.6068309912,
+          "mibPerSecond": 277016.83042373304
+        },
+        {
+          "name": "Binary columns encode",
+          "msPerCall": 20.978399999999965,
+          "opsPerSecond": 476680.77641764947,
+          "mibPerSecond": 611175.9309005326
+        },
+        {
+          "name": "Binary columns decode",
+          "msPerCall": 48.88420000000042,
+          "opsPerSecond": 204565.07419575064,
+          "mibPerSecond": 262282.96972853394
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "srcDirs": ["src"],
+  "testDirs": ["test"],
+  "exclude": ["**/node_modules/**"],
+  "preserveOutputs": false,
+  "outDir": ".testify-out",
+  "browser": "node",
+  "headless": true,
+  "coverage": false,
+  "port": 8888,
+  "viteBuildOptions": {
+    "target": "es2022",
+    "sourcemap": true,
+    "minify": false,
+    "preserveModules": false,
+    "preserveModulesRoot": "."
+  },
+  "jasmineConfig": {
+    "env": {
+      "stopSpecOnExpectationFailure": false,
+      "random": true,
+      "seed": 0,
+      "timeout": 120000
+    }
+  },
+  "htmlOptions": {
+    "title": "Jasmine Test Runner",
+    "preludeModules": []
+  },
+  "suppressConsoleLogs": false
+}

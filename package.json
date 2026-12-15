@@ -1,0 +1,28 @@
+{
+  "name": "@epikodelabs/binary-object-codec",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "testify --browser node",
+    "bench": "npm run build && node bench/run.mjs",
+    "bench:quick": "npm run build && node bench/run.mjs --quick",
+    "bench:compare": "npm run build && node bench/benchmark.mjs"
+  },
+  "devDependencies": {
+    "@epikodelabs/testify": "^1.0.62",
+    "@types/jasmine": "^6.0.0",
+    "typescript": "^5.7.0"
+  }
+}
