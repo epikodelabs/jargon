@@ -3,7 +3,7 @@ import { BodyMode, readHeader, writeHeader } from './format.js';
 import { defaultDecodeLimits, Reader, type DecodeLimits } from './reader.js';
 import { defineSchema, inferFields, type ObjectSchema } from './schema.js';
 import { planForFields, planForSchema } from './plan.js';
-import { readValue } from './values.js';
+import { readValue, writeValue } from './values.js';
 import { Writer } from './writer.js';
 
 export { BinaryCodecError, defineSchema, type ObjectSchema, type DecodeLimits, defaultDecodeLimits };
@@ -87,8 +87,7 @@ export function encodeMany<T extends object>(values: readonly T[], options: Enco
       for (const value of values) {
         // The getter is compiled with a literal property name and cached with the layout.
         const item = get(value as Record<string, unknown>);
-        // Reuse the value writer through the precompiled one-field accessor.
-        plan.encodeValueAt(fieldIndex, item, writer);
+        writeValue(item, writer);
       }
     }
   }
