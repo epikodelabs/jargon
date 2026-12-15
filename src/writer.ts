@@ -75,42 +75,49 @@ export class Writer {
   }
 
   u8(value: number): void {
-    if (!Number.isInteger(value) || value < 0 || value > 0xff) throw new BinaryCodecError('u8 out of range');
-    this.reserve(1);
-    this.data[this.offset++] = value;
+    if ((value & 0xff) !== value) throw new BinaryCodecError('u8 out of range');
+    const offset = this.offset;
+    if (offset >= this.data.byteLength) this.reserve(1);
+    this.data[offset] = value;
+    this.offset = offset + 1;
   }
 
   u16(value: number): void {
-    if (!Number.isInteger(value) || value < 0 || value > 0xffff) throw new BinaryCodecError('u16 out of range');
-    this.reserve(2);
-    this.view.setUint16(this.offset, value, true);
-    this.offset += 2;
+    if ((value & 0xffff) !== value) throw new BinaryCodecError('u16 out of range');
+    const offset = this.offset;
+    if (offset + 2 > this.data.byteLength) this.reserve(2);
+    this.view.setUint16(offset, value, true);
+    this.offset = offset + 2;
   }
 
   u32(value: number): void {
-    if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) throw new BinaryCodecError('u32 out of range');
-    this.reserve(4);
-    this.view.setUint32(this.offset, value, true);
-    this.offset += 4;
+    if ((value >>> 0) !== value) throw new BinaryCodecError('u32 out of range');
+    const offset = this.offset;
+    if (offset + 4 > this.data.byteLength) this.reserve(4);
+    this.view.setUint32(offset, value, true);
+    this.offset = offset + 4;
   }
 
   i32(value: number): void {
     if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) throw new BinaryCodecError('i32 out of range');
-    this.reserve(4);
-    this.view.setInt32(this.offset, value, true);
-    this.offset += 4;
+    const offset = this.offset;
+    if (offset + 4 > this.data.byteLength) this.reserve(4);
+    this.view.setInt32(offset, value, true);
+    this.offset = offset + 4;
   }
 
   f32(value: number): void {
-    this.reserve(4);
-    this.view.setFloat32(this.offset, value, true);
-    this.offset += 4;
+    const offset = this.offset;
+    if (offset + 4 > this.data.byteLength) this.reserve(4);
+    this.view.setFloat32(offset, value, true);
+    this.offset = offset + 4;
   }
 
   f64(value: number): void {
-    this.reserve(8);
-    this.view.setFloat64(this.offset, value, true);
-    this.offset += 8;
+    const offset = this.offset;
+    if (offset + 8 > this.data.byteLength) this.reserve(8);
+    this.view.setFloat64(offset, value, true);
+    this.offset = offset + 8;
   }
 
   /**
@@ -166,9 +173,12 @@ export class Writer {
 
   /** Writes bytes without taking ownership of or retaining the source view. */
   bytes(value: Uint8Array): void {
-    this.reserve(value.byteLength);
-    this.data.set(value, this.offset);
-    this.offset += value.byteLength;
+    const length = value.byteLength;
+    const offset = this.offset;
+    const required = offset + length;
+    if (required > this.data.byteLength) this.reserve(length);
+    this.data.set(value, offset);
+    this.offset = required;
   }
 
   /** Writes a byte range without first creating a subarray. */
@@ -177,32 +187,36 @@ export class Writer {
       throw new BinaryCodecError('Invalid source byte range');
     }
     const length = end - start;
-    this.reserve(length);
-    this.data.set(source.subarray(start, end), this.offset);
-    this.offset += length;
+    const offset = this.offset;
+    if (offset + length > this.data.byteLength) this.reserve(length);
+    this.data.set(start === 0 && end === source.byteLength ? source : source.subarray(start, end), offset);
+    this.offset = offset + length;
   }
 
   /** Unsigned LEB128, restricted to JavaScript's exact integer range. */
   varuint(value: number): void {
     if (!Number.isSafeInteger(value) || value < 0) throw new BinaryCodecError('Expected a non-negative safe integer');
 
-    // Reserve the exact encoded width once instead of calling reserve() for
-    // every continuation byte.
-    this.reserve(varuintSize(value));
-
+    let offset = this.offset;
     // One- and two-byte lengths/counts dominate ordinary object frames.
     if (value < 0x80) {
-      this.data[this.offset++] = value;
+      if (offset >= this.data.byteLength) this.reserve(1);
+      this.data[offset] = value;
+      this.offset = offset + 1;
       return;
     }
     if (value < 0x4000) {
-      this.data[this.offset++] = (value & 0x7f) | 0x80;
-      this.data[this.offset++] = value >>> 7;
+      if (offset + 2 > this.data.byteLength) this.reserve(2);
+      this.data[offset] = (value & 0x7f) | 0x80;
+      this.data[offset + 1] = value >>> 7;
+      this.offset = offset + 2;
       return;
     }
 
+    // Reserve the exact encoded width once instead of calling reserve() for
+    // every continuation byte.
+    this.reserve(varuintSize(value));
     let n = value;
-    let offset = this.offset;
     while (n >= 0x80) {
       this.data[offset++] = (n % 0x80) | 0x80;
       n = Math.floor(n / 0x80);
