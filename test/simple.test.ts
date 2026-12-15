@@ -10,6 +10,8 @@ const enum T {
   I32 = 2,
   F64 = 3,
   STR = 4,
+  OBJECT = 5,
+  ARRAY = 6,
 }
 
 const utf8Encoder = new TextEncoder();
@@ -74,6 +76,7 @@ function valueType(value: unknown): number {
   if (type === 'number') {
     return ((value as number) | 0) === value && !Object.is(value, -0) ? T.I32 : T.F64;
   }
+  if (value !== null && type === 'object') return Array.isArray(value) ? T.ARRAY : T.OBJECT;
   throw new TypeError(`Unsupported value type: ${type}`);
 }
 
@@ -222,6 +225,7 @@ ${body}`;
 
 function compileEncoder(shape: Shape): GeneratedEncoder | null {
   const { keys, types, header } = shape;
+  if (types.some((type) => type === T.OBJECT || type === T.ARRAY)) return null;
   const { code: fields, fixedBytes, stringCount } = buildFieldCode(keys, types, true);
   const minTotal = header.byteLength + fixedBytes + stringCount * 2;
   const source = `"use strict"; return function encode(o) {
@@ -252,6 +256,7 @@ ${fields}
 
 function compileManyEncoder(shape: Shape): GeneratedManyEncoder | null {
   const { header } = shape;
+  if (shape.types.some((type) => type === T.OBJECT || type === T.ARRAY)) return null;
   const { code: fields, fixedBytes, stringCount } = buildFieldCode(shape.keys, shape.types, false);
   const base = header.byteLength + 4;
   const minRow = fixedBytes + stringCount * 2;
@@ -288,42 +293,116 @@ function ensure(extra: number): void {
   grow(state.pos, needed);
 }
 
-function writeValue(value: unknown, type: number): void {
-  if (type === T.BOOL) {
-    ensure(1);
-    state.buf[state.pos++] = (value as boolean) ? 1 : 0;
+function writeRaw(bytes: Uint8Array): void {
+  ensure(bytes.byteLength);
+  state.buf.set(bytes, state.pos);
+  state.pos += bytes.byteLength;
+}
+
+function writeHeader(keys: readonly string[], types: readonly number[]): Uint8Array {
+  return getShapeWithTypes(keys, types).header;
+}
+
+function inferObjectSchema(value: Record<string, unknown>): { keys: string[]; types: number[] } {
+  const keys = Object.keys(value);
+  return { keys, types: keys.map((key) => valueType(value[key])) };
+}
+
+function compatibleObjectSchema(
+  a: { keys: string[]; types: number[] }, b: { keys: string[]; types: number[] },
+): boolean {
+  if (a.keys.length !== b.keys.length || a.keys.some((key, i) => key !== b.keys[i])) return false;
+  return a.types.every((type, i) => type === b.types[i] ||
+    ((type === T.I32 || type === T.F64) && (b.types[i] === T.I32 || b.types[i] === T.F64)));
+}
+
+function writeObjectPayload(value: Record<string, unknown>, keys: readonly string[], types: readonly number[]): void {
+  for (let i = 0; i < keys.length; i++) writeValue(value[keys[i]!], types[i]!);
+}
+
+function writeObject(value: Record<string, unknown>): void {
+  const schema = inferObjectSchema(value);
+  writeRaw(writeHeader(schema.keys, schema.types));
+  writeObjectPayload(value, schema.keys, schema.types);
+}
+
+function writeArray(value: readonly unknown[]): void {
+  if (value.length > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
+  if (value.length > 0 && value.every((item) =>
+    item === null || (typeof item !== 'object'))) {
+    const types = value.map(valueType);
+    let type = types[0]!;
+    const compatible = types.every((itemType) => {
+      if (itemType === type) return true;
+      if ((itemType === T.I32 || itemType === T.F64) && (type === T.I32 || type === T.F64)) {
+        type = T.F64; return true;
+      }
+      return false;
+    });
+    if (compatible) {
+      writeRaw(Uint8Array.of(3, type));
+      ensure(4); state.dv.setUint32(state.pos, value.length, true); state.pos += 4;
+      for (const item of value) writeValue(item, type);
+      return;
+    }
+  }
+  const allObjects = value.length > 0 && value.every((item) =>
+    item !== null && typeof item === 'object' && !Array.isArray(item));
+  if (allObjects) {
+    const schemas = value.map((item) => inferObjectSchema(item as Record<string, unknown>));
+    const first = schemas[0]!;
+    const homogeneous = schemas.every((schema) => compatibleObjectSchema(first, schema));
+    if (homogeneous) {
+      const types = [...first.types];
+      for (const schema of schemas) {
+        for (let i = 0; i < types.length; i++) {
+          if (schema.types[i] === T.F64) types[i] = T.F64;
+        }
+      }
+      writeRaw(Uint8Array.of(1));
+      writeRaw(writeHeader(first.keys, types));
+      ensure(4); state.dv.setUint32(state.pos, value.length, true); state.pos += 4;
+      for (const item of value) writeObjectPayload(item as Record<string, unknown>, first.keys, types);
+      return;
+    }
+    writeRaw(Uint8Array.of(2));
+    ensure(4); state.dv.setUint32(state.pos, value.length, true); state.pos += 4;
+    for (const item of value) writeObject(item as Record<string, unknown>);
     return;
+  }
+  writeRaw(Uint8Array.of(0));
+  ensure(4); state.dv.setUint32(state.pos, value.length, true); state.pos += 4;
+  for (const item of value) {
+    const type = valueType(item);
+    writeRaw(Uint8Array.of(type));
+    writeValue(item, type);
+  }
+}
+
+function writeValue(value: unknown, type: number): void {
+  if (type === T.OBJECT) { writeObject(value as Record<string, unknown>); return; }
+  if (type === T.ARRAY) { writeArray(value as unknown[]); return; }
+  if (type === T.BOOL) {
+    ensure(1); state.buf[state.pos++] = (value as boolean) ? 1 : 0; return;
   }
   if (type === T.I32) {
-    ensure(4);
-    state.dv.setInt32(state.pos, value as number, true);
-    state.pos += 4;
-    return;
+    ensure(4); state.dv.setInt32(state.pos, value as number, true); state.pos += 4; return;
   }
   if (type === T.F64) {
-    ensure(8);
-    state.dv.setFloat64(state.pos, value as number, true);
-    state.pos += 8;
-    return;
+    ensure(8); state.dv.setFloat64(state.pos, value as number, true); state.pos += 8; return;
   }
   const string = value as string;
-  if (string.length > MAX_STRING_BYTES) {
-    throw new RangeError('String exceeds uint16 byte length');
-  }
   const maxBytes = string.length * 3;
   ensure(2 + maxBytes);
   const { written } = utf8Encoder.encodeInto(string, state.buf.subarray(state.pos + 2, state.pos + 2 + maxBytes));
-  if (written > MAX_STRING_BYTES) {
-    throw new RangeError('String exceeds uint16 byte length');
-  }
+  if (written > MAX_STRING_BYTES) throw new RangeError('String exceeds uint16 byte length');
   const start = state.pos;
   state.buf[start] = written & 0xff;
   state.buf[start + 1] = written >>> 8;
   state.pos = start + 2 + written;
 }
-
 /**
- * Encodes a flat object. The returned view aliases an internal reusable buffer
+ * Encodes an object, recursively supporting nested objects and arrays. The returned view aliases an internal reusable buffer
  * and is valid until the next encodeSimple() call; copy it to retain it.
  */
 export function encodeSimple(value: Record<string, unknown>): Uint8Array {
@@ -336,6 +415,10 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array {
   }
   const keys = Object.keys(value);
   const shape = getShape(value, keys);
+  if (shape.types.some((type) => type === T.OBJECT || type === T.ARRAY)) {
+    state.pos = 0; writeRaw(shape.header); writeObjectPayload(value, shape.keys, shape.types);
+    return state.buf.subarray(0, state.pos);
+  }
   state.pos = 0;
   ensure(shape.header.byteLength);
   state.buf.set(shape.header, 0);
@@ -351,65 +434,48 @@ function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: strin
   const keys = Object.keys(first);
   const types = new Array<number>(keys.length).fill(0);
   for (const row of rows) {
-    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
-      throw new TypeError('encodeSimpleMany() expects plain objects');
-    }
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) throw new TypeError('encodeSimpleMany() expects plain objects');
     const actual = Object.keys(row);
-    if (actual.length !== keys.length) {
-      throw new TypeError('encodeSimpleMany() requires homogeneous rows');
+    if (actual.length !== keys.length || actual.some((key, i) => key !== keys[i])) {
+      throw new TypeError('heterogeneous');
     }
     for (let i = 0; i < keys.length; i++) {
-      if (actual[i] !== keys[i]) {
-        throw new TypeError('encodeSimpleMany() requires homogeneous rows');
-      }
-      const type = valueType(row[keys[i]!]);
-      const current = types[i]!;
-      if (current === 0) {
-        types[i] = type;
-      } else if (current !== type) {
-        const numeric = (current === T.I32 || current === T.F64) && (type === T.I32 || type === T.F64);
-        if (!numeric) throw new TypeError('encodeSimpleMany() requires homogeneous value types');
-        types[i] = T.F64;
+      const type = valueType(row[keys[i]!]), current = types[i]!;
+      if (!current) types[i] = type;
+      else if (current !== type) {
+        if ((current === T.I32 || current === T.F64) && (type === T.I32 || type === T.F64)) types[i] = T.F64;
+        else throw new TypeError('heterogeneous');
       }
     }
   }
   return { keys, types };
 }
 
-/**
- * Encodes a homogeneous array of flat objects as one collection frame:
- * [header][uint32 row count][row payloads]. Returns a view with the same
- * lifetime rules as encodeSimple(). Rows must have identical keys and
- * compatible value types (integers and floats may be mixed).
- */
 export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Uint8Array {
   if (!Array.isArray(values)) throw new TypeError('encodeSimpleMany() expects an array');
-  if (values.length > 0xffffffff) throw new RangeError('Too many rows');
+  if (values.length > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
+  state.pos = 0;
   if (values.length === 0) {
-    state.pos = 0;
-    ensure(5);
-    state.buf[0] = 0;
-    state.dv.setUint32(1, 0, true);
-    state.pos = 5;
-    return state.buf.subarray(0, 5);
-  }
-  const { keys, types } = inferManyShape(values);
-  const shape = getShapeWithTypes(keys, types);
-  if (shape.encodeMany === null) shape.encodeMany = compileManyEncoder(shape);
-  if (shape.encodeMany !== null) {
-    shape.encodeMany(values);
+    ensure(5); state.buf[0] = 0; state.dv.setUint32(1, 0, true); state.pos = 5;
     return state.buf.subarray(0, state.pos);
   }
-  // Fallback when new Function is unavailable.
-  state.pos = 0;
-  ensure(shape.header.byteLength + 4);
-  state.buf.set(shape.header, 0);
-  state.dv.setUint32(shape.header.byteLength, values.length, true);
-  state.pos = shape.header.byteLength + 4;
-  for (const row of values) {
-    for (let i = 0; i < shape.keys.length; i++) {
-      writeValue(row[shape.keys[i]!], shape.types[i]!);
+  let schema: { keys: string[]; types: number[] } | null = null;
+  try { schema = inferManyShape(values); } catch (error) {
+    if (!(error instanceof TypeError) || error.message !== 'heterogeneous') throw error;
+  }
+  if (schema && !schema.types.some((type) => type === T.OBJECT || type === T.ARRAY)) {
+    const shape = getShapeWithTypes(schema.keys, schema.types);
+    if (shape.encodeMany === null) shape.encodeMany = compileManyEncoder(shape);
+    if (shape.encodeMany !== null) shape.encodeMany(values);
+    else {
+      writeRaw(shape.header); ensure(4); state.dv.setUint32(state.pos, values.length, true); state.pos += 4;
+      for (const row of values) writeObjectPayload(row, schema.keys, schema.types);
     }
+  } else {
+    // Keep the many-frame API distinct from an empty-schema primitive frame,
+    // then reuse the recursive object-array format (shared or per-row header).
+    writeRaw(Uint8Array.of(0, 0xfe));
+    writeArray(values);
   }
   return state.buf.subarray(0, state.pos);
 }
@@ -432,12 +498,23 @@ function headerEnd(u8: Uint8Array): number {
     if (p >= length) throw new Error('Unterminated header');
     const type = u8[p]!;
     if (type === 0) return p + 1;
-    if (type > T.STR) throw new Error(`Unknown field type: ${type}`);
+    if (type > T.ARRAY) throw new Error(`Unknown field type: ${type}`);
     p++;
     while (p < length && u8[p] !== 0) p++;
     if (p >= length) throw new Error('Unterminated field name');
     p++;
   }
+}
+
+function headerHasComposite(u8: Uint8Array, end: number): boolean {
+  let p = 0;
+  while (p < end - 1) {
+    const type = u8[p++]!;
+    if (type === T.OBJECT || type === T.ARRAY) return true;
+    while (p < end && u8[p] !== 0) p++;
+    p++;
+  }
+  return false;
 }
 
 function parseHeader(u8: Uint8Array, end: number): HeaderField[] {
@@ -461,6 +538,99 @@ function parseHeader(u8: Uint8Array, end: number): HeaderField[] {
     fields.push({ type, name });
   }
   return fields;
+}
+
+function readU32(dv: DataView, p: number): number {
+  if (p + 4 > dv.byteLength) throw new Error('Truncated uint32');
+  return dv.getUint32(p, true);
+}
+
+function readPrimitive(dv: DataView, u8: Uint8Array, type: number, cursor: { p: number }): unknown {
+  const p = cursor.p;
+  if (type === T.BOOL) { if (p + 1 > dv.byteLength) throw new Error('Truncated boolean'); cursor.p++; return dv.getUint8(p) === 1; }
+  if (type === T.I32) { if (p + 4 > dv.byteLength) throw new Error('Truncated int32'); cursor.p += 4; return dv.getInt32(p, true); }
+  if (type === T.F64) { if (p + 8 > dv.byteLength) throw new Error('Truncated float64'); cursor.p += 8; return dv.getFloat64(p, true); }
+  if (type === T.STR) {
+    if (p + 2 > dv.byteLength) throw new Error('Truncated string length');
+    const n = dv.getUint16(p, true); cursor.p += 2;
+    if (n > dv.byteLength - cursor.p) throw new Error('Truncated string');
+    const value = readStr(u8, cursor.p, n, utf8Decoder); cursor.p += n; return value;
+  }
+  throw new Error(`Unknown value type: ${type}`);
+}
+
+function defineDecoded(out: Record<string, unknown>, name: string, value: unknown): void {
+  if (name === '__proto__') Object.defineProperty(out, name, { value, enumerable: true, configurable: true, writable: true });
+  else out[name] = value;
+}
+
+function readObjectAt(dv: DataView, u8: Uint8Array, cursor: { p: number }): Record<string, unknown> {
+  const end = cursor.p + headerEnd(u8.subarray(cursor.p));
+  const fields = parseHeader(u8.subarray(cursor.p, end), end - cursor.p);
+  cursor.p = end;
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    let value: unknown;
+    if (field.type === T.OBJECT) value = readObjectAt(dv, u8, cursor);
+    else if (field.type === T.ARRAY) value = readArrayAt(dv, u8, cursor);
+    else value = readPrimitive(dv, u8, field.type, cursor);
+    defineDecoded(out, field.name, value);
+  }
+  return out;
+}
+
+function readArrayAt(dv: DataView, u8: Uint8Array, cursor: { p: number }): unknown[] {
+  if (cursor.p >= dv.byteLength) throw new Error('Truncated array kind');
+  const kind = u8[cursor.p++]!;
+  if (kind === 3) {
+    if (cursor.p >= dv.byteLength) throw new Error('Truncated primitive array type');
+    const type = u8[cursor.p++]!;
+    if (type < T.BOOL || type > T.STR) throw new Error(`Unknown primitive array type: ${type}`);
+    const count = readU32(dv, cursor.p); cursor.p += 4;
+    if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+    const out: unknown[] = new Array(count);
+    for (let i = 0; i < count; i++) out[i] = readPrimitive(dv, u8, type, cursor);
+    return out;
+  }
+  if (kind === 1) {
+    const end = cursor.p + headerEnd(u8.subarray(cursor.p));
+    const fields = parseHeader(u8.subarray(cursor.p, end), end - cursor.p); cursor.p = end;
+    const count = readU32(dv, cursor.p); cursor.p += 4;
+    if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+    const out: unknown[] = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const row: Record<string, unknown> = {};
+      for (const field of fields) {
+        const value = field.type === T.OBJECT ? readObjectAt(dv, u8, cursor) :
+          field.type === T.ARRAY ? readArrayAt(dv, u8, cursor) : readPrimitive(dv, u8, field.type, cursor);
+        defineDecoded(row, field.name, value);
+      }
+      out[i] = row;
+    }
+    return out;
+  }
+  const count = readU32(dv, cursor.p); cursor.p += 4;
+  if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+  const out: unknown[] = new Array(count);
+  if (kind === 2) {
+    for (let i = 0; i < count; i++) out[i] = readObjectAt(dv, u8, cursor);
+  } else if (kind === 0) {
+    for (let i = 0; i < count; i++) {
+      if (cursor.p >= dv.byteLength) throw new Error('Truncated array element type');
+      const type = u8[cursor.p++]!;
+      out[i] = type === T.OBJECT ? readObjectAt(dv, u8, cursor) :
+        type === T.ARRAY ? readArrayAt(dv, u8, cursor) : readPrimitive(dv, u8, type, cursor);
+    }
+  } else throw new Error(`Unknown array kind: ${kind}`);
+  return out;
+}
+
+function decodeRecursive(u8: Uint8Array): Record<string, unknown> {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const cursor = { p: 0 };
+  const value = readObjectAt(dv, u8, cursor);
+  if (cursor.p !== dv.byteLength) throw new Error('Unexpected trailing bytes');
+  return value;
 }
 
 function fieldKey(name: string): string {
@@ -687,6 +857,8 @@ function resolveDecoder(u8: Uint8Array): CompiledDecoder {
 
 export function decodeSimple(input: Uint8Array | ArrayBuffer): Record<string, unknown> {
   const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const end = headerEnd(u8);
+  if (headerHasComposite(u8, end)) return decodeRecursive(u8);
   const cached = lastDecoder;
   const decoder = cached !== null && matchesLastHeader(u8, cached) ? cached : resolveDecoder(u8);
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -702,7 +874,7 @@ function resolveManyDecoder(u8: Uint8Array): CompiledManyDecoder {
   let decoder = manyDecoderCache.get(key);
   if (decoder === undefined) {
     const fields = parseHeader(u8, end);
-    const rowBytes = minRowBytes(fields);
+    const rowBytes = fields.some((field) => field.type === T.OBJECT || field.type === T.ARRAY) ? 0 : minRowBytes(fields);
     const decodeMany = compileManyDecoder(fields, end, rowBytes);
     decoder = { header: u8.slice(0, end), headerLength: end, decodeMany };
     if (manyDecoderCache.size >= MAX_CACHED_DECODERS) {
@@ -720,6 +892,15 @@ export function decodeSimpleMany(input: Uint8Array | ArrayBuffer): Record<string
   const cached = lastManyDecoder;
   const decoder = cached !== null && matchesLastHeader(u8, cached) ? cached : resolveManyDecoder(u8);
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  if (decoder.headerLength === 1 && u8.byteLength > 1 && u8[1] === 0xfe) {
+    const cursor = { p: 2 };
+    const out = readArrayAt(dv, u8, cursor);
+    if (cursor.p !== dv.byteLength) throw new Error('Unexpected trailing bytes');
+    if (!out.every((item) => item !== null && typeof item === 'object' && !Array.isArray(item))) {
+      throw new Error('Collection frame does not contain objects');
+    }
+    return out as Record<string, unknown>[];
+  }
   return decoder.decodeMany(dv, u8, utf8Decoder);
 }
 
@@ -793,6 +974,16 @@ describe('simple schema-header encoder', () => {
     };
 
     expect(decodeSimple(encodeSimple(payload))).toEqual(payload);
+
+    const heterogeneous = [
+      { id: 1, name: 'Ada' },
+      { name: 'Grace', active: true },
+      { id: 3, name: 'Linus', score: 9.5 },
+    ];
+    expect(decodeSimple(encodeSimple({ heterogeneous }))).toEqual({ heterogeneous });
+    expect(decodeSimple(encodeSimple({ mixed: [{ value: 1 }, { value: 'two' }] }))).toEqual({
+      mixed: [{ value: 1 }, { value: 'two' }],
+    });
   });
 
   it('keeps rejecting unsupported scalar values and NUL field names on encode', () => {
@@ -893,10 +1084,11 @@ describe('simple schema-header encoder', () => {
     expect(Object.keys(decodeSimpleMany(frame)[0]!)).toEqual(['id', 'score', 'active', 'label']);
 
     expect(decodeSimpleMany(encodeSimpleMany([]))).toEqual([]);
+    expect(decodeSimpleMany(encodeSimpleMany([{}, {}]))).toEqual([{}, {}]);
 
-    expect(() => encodeSimpleMany([{ a: 1 }, { a: 'x' }])).toThrowError(/homogeneous/);
-    expect(() => encodeSimpleMany([{ a: 1 }, { b: 1 }])).toThrowError(/homogeneous/);
-    expect(() => encodeSimpleMany([{ a: 1 }, { a: 1, b: 2 }])).toThrowError(/homogeneous/);
+    expect(decodeSimpleMany(encodeSimpleMany([{ a: 1 }, { a: 'x' }]))).toEqual([{ a: 1 }, { a: 'x' }]);
+    expect(decodeSimpleMany(encodeSimpleMany([{ a: 1 }, { b: 1 }]))).toEqual([{ a: 1 }, { b: 1 }]);
+    expect(decodeSimpleMany(encodeSimpleMany([{ a: 1 }, { a: 1, b: 2 }]))).toEqual([{ a: 1 }, { a: 1, b: 2 }]);
   });
 
   it('rejects malformed collection frames', () => {
@@ -914,8 +1106,7 @@ describe('simple schema-header encoder', () => {
   });
 
   it('benchmarks binary codec against JSON by workload category (informational)', () => {
-    // The flat simple encoder supports primitive fields only, so nested
-    // objects are intentionally not part of this matrix.
+    // This matrix intentionally measures the primitive fast paths.
     type FieldKind = 'ascii' | 'unicode' | 'numeric' | 'mixed';
     interface BenchRow {
       category: string;
@@ -1143,6 +1334,6 @@ describe('simple schema-header encoder', () => {
     console.table(results);
     console.log('Notes: batches/s count whole operations; obj/s = batches/s * items.');
     console.log('Warm caches unless marked cold. Row encode paths use zero-copy views except retained output.');
-    console.log('Nested objects are unsupported by this flat encoder; allocation/GC counts are not measured.');
+    console.log('Recursive values use the generic path; allocation/GC counts are not measured.');
   });
 });
