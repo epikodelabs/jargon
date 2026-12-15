@@ -17,13 +17,15 @@
     "dev": "npm run build && node server.mjs",
     "start": "node server.mjs",
     "build": "tsc -p tsconfig.json",
-    "test": "vitest run",
+    "test": "vitest run test/codec.test.ts test/io.test.ts && jasmine --spec test/simple.test.ts",
     "bench": "npm run build && node bench.mjs",
-    "bench:quick": "BENCH_MS=100 BENCH_ROUNDS=3 npm run bench",
+    "bench:quick": "BENCH_ITERATIONS=200 BENCH_ROUNDS=3 npm run bench",
     "bench:io": "npm run build && node bench/io.mjs",
     "bench:io:quick": "npm run build && IO_BENCH_MS=100 IO_BENCH_ROUNDS=3 node bench/io.mjs"
   },
   "devDependencies": {
+    "@epikodelabs/testify": "^1.0.62",
+    "@types/jasmine": "^6.0.0",
     "typescript": "^5.7.0",
     "vitest": "^2.1.0"
   }
