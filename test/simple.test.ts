@@ -819,10 +819,12 @@ function resolveDecoder(u8: Uint8Array): CompiledDecoder {
 
 export function decodeSimple(input: Uint8Array | ArrayBuffer): Record<string, unknown> {
   const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const end = headerEnd(u8);
+  const fields = parseHeader(u8, end);
+  if (fields.some((field) => field.type === T.OBJECT || field.type === T.ARRAY)) return decodeRecursive(u8);
   const cached = lastDecoder;
   const decoder = cached !== null && matchesLastHeader(u8, cached) ? cached : resolveDecoder(u8);
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  if (decoder.headerLength && parseHeader(u8, decoder.headerLength).some((field) => field.type === T.OBJECT || field.type === T.ARRAY)) return decodeRecursive(u8);
   return decoder.decode(dv, u8, utf8Decoder);
 }
 
