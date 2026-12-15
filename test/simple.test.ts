@@ -402,7 +402,7 @@ function writeValue(value: unknown, type: number): void {
   state.pos = start + 2 + written;
 }
 /**
- * Encodes a flat object. The returned view aliases an internal reusable buffer
+ * Encodes an object, recursively supporting nested objects and arrays. The returned view aliases an internal reusable buffer
  * and is valid until the next encodeSimple() call; copy it to retain it.
  */
 export function encodeSimple(value: Record<string, unknown>): Uint8Array {
@@ -472,11 +472,10 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
       for (const row of values) writeObjectPayload(row, schema.keys, schema.types);
     }
   } else {
-    // Reserved empty-header marker distinguishes heterogeneous rows from the
-    // valid homogeneous collection whose objects have no fields.
-    writeRaw(Uint8Array.of(0, 0xff));
-    ensure(4); state.dv.setUint32(state.pos, values.length, true); state.pos += 4;
-    for (const row of values) writeObject(row);
+    // Keep the many-frame API distinct from an empty-schema primitive frame,
+    // then reuse the recursive object-array format (shared or per-row header).
+    writeRaw(Uint8Array.of(0, 0xfe));
+    writeArray(values);
   }
   return state.buf.subarray(0, state.pos);
 }
@@ -893,13 +892,14 @@ export function decodeSimpleMany(input: Uint8Array | ArrayBuffer): Record<string
   const cached = lastManyDecoder;
   const decoder = cached !== null && matchesLastHeader(u8, cached) ? cached : resolveManyDecoder(u8);
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  if (decoder.headerLength === 1 && u8.byteLength > 1 && u8[1] === 0xff) {
-    let p = 2; const count = readU32(dv, p); p += 4;
-    if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
-    const cursor = { p }; const out: Record<string, unknown>[] = new Array(count);
-    for (let i = 0; i < count; i++) out[i] = readObjectAt(dv, u8, cursor);
+  if (decoder.headerLength === 1 && u8.byteLength > 1 && u8[1] === 0xfe) {
+    const cursor = { p: 2 };
+    const out = readArrayAt(dv, u8, cursor);
     if (cursor.p !== dv.byteLength) throw new Error('Unexpected trailing bytes');
-    return out;
+    if (!out.every((item) => item !== null && typeof item === 'object' && !Array.isArray(item))) {
+      throw new Error('Collection frame does not contain objects');
+    }
+    return out as Record<string, unknown>[];
   }
   return decoder.decodeMany(dv, u8, utf8Decoder);
 }
