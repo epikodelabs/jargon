@@ -62,12 +62,14 @@ interface Shape {
   readonly keys: readonly string[];
   readonly types: readonly number[];
   readonly header: Uint8Array;
+  readonly composite: boolean;
+  readonly bodyMinBytes: number;
   encode: GeneratedEncoder | null;
   encodeMany: GeneratedManyEncoder | null;
   uses: number;
 }
 
-const shapeCache = new Map<string, Shape>();
+const shapeSlots = new Array<Shape | null>(MAX_CACHED_SHAPES).fill(null);
 let lastShape: Shape | null = null;
 
 function valueType(value: unknown): number {
@@ -90,53 +92,118 @@ function grow(written: number, required: number): void {
   state.dv = new DataView(next.buffer);
 }
 
-function buildShape(keys: readonly string[], types: readonly number[]): Shape {
-  const encodedNames: Uint8Array[] = new Array(keys.length);
-  let headerLength = 1;
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!;
-    if (key.includes('\0')) throw new TypeError('Field names must not contain NUL');
-    const bytes = utf8Encoder.encode(key);
-    encodedNames[i] = bytes;
-    headerLength += 1 + bytes.byteLength + 1;
+function writeUtf8(text: string, out: Uint8Array, offset: number): number {
+  let p = offset;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0) throw new TypeError('Field names must not contain NUL');
+    if (code < 0x80) {
+      out[p++] = code;
+    } else if (code < 0x800) {
+      out[p++] = 0xc0 | (code >> 6);
+      out[p++] = 0x80 | (code & 0x3f);
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length &&
+               text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff) {
+      const point = 0x10000 + ((code - 0xd800) << 10) + (text.charCodeAt(++i) - 0xdc00);
+      out[p++] = 0xf0 | (point >> 18);
+      out[p++] = 0x80 | ((point >> 12) & 0x3f);
+      out[p++] = 0x80 | ((point >> 6) & 0x3f);
+      out[p++] = 0x80 | (point & 0x3f);
+    } else {
+      const point = code >= 0xd800 && code <= 0xdfff ? 0xfffd : code;
+      out[p++] = 0xe0 | (point >> 12);
+      out[p++] = 0x80 | ((point >> 6) & 0x3f);
+      out[p++] = 0x80 | (point & 0x3f);
+    }
   }
-  const header = new Uint8Array(headerLength);
-  let p = 0;
-  for (let i = 0; i < keys.length; i++) {
-    const bytes = encodedNames[i]!;
-    header[p++] = types[i]!;
-    header.set(bytes, p);
-    p += bytes.byteLength;
-    header[p++] = 0;
-  }
-  header[p] = 0;
-  return { keys: [...keys], types: [...types], header, encode: null, encodeMany: null, uses: 0 };
+  return p;
 }
 
-function shapeSignature(keys: readonly string[], types: readonly number[]): string {
-  let signature = '';
+function buildShape(keys: readonly string[], types: readonly number[]): Shape {
+  let asciiLength = 1;
+  let allAscii = true;
   for (let i = 0; i < keys.length; i++) {
-    signature += String.fromCharCode(types[i]!) + keys[i]! + '\0';
+    const key = keys[i]!;
+    asciiLength += 2 + key.length;
+    if (allAscii) {
+      for (let j = 0; j < key.length; j++) {
+        const code = key.charCodeAt(j);
+        if (code === 0) throw new TypeError('Field names must not contain NUL');
+        if (code > 0x7f) { allAscii = false; break; }
+      }
+    }
   }
-  return signature;
+  let bodyMinBytes = 0;
+  for (const type of types) {
+    if (type === T.BOOL) bodyMinBytes += 1;
+    else if (type === T.I32) bodyMinBytes += 4;
+    else if (type === T.F64) bodyMinBytes += 8;
+    else if (type === T.STR) bodyMinBytes += 2;
+  }
+  let composite = false;
+  for (const type of types) if (type === T.OBJECT || type === T.ARRAY) composite = true;
+  if (allAscii) {
+    const header = new Uint8Array(asciiLength);
+    let p = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]!;
+      header[p++] = types[i]!;
+      for (let j = 0; j < key.length; j++) header[p++] = key.charCodeAt(j);
+      header[p++] = 0;
+    }
+    header[p] = 0;
+    return { keys, types, header, composite, bodyMinBytes, encode: null, encodeMany: null, uses: 0 };
+  }
+  let maxLength = 1;
+  for (const key of keys) maxLength += 2 + key.length * 3;
+  const buffer = new Uint8Array(maxLength);
+  let p = 0;
+  for (let i = 0; i < keys.length; i++) {
+    buffer[p++] = types[i]!;
+    p = writeUtf8(keys[i]!, buffer, p);
+    buffer[p++] = 0;
+  }
+  buffer[p] = 0;
+  return {
+    keys, types, header: buffer.subarray(0, p + 1), composite, bodyMinBytes,
+    encode: null, encodeMany: null, uses: 0,
+  };
+}
+
+function shapeHash(keys: readonly string[], types: readonly number[]): number {
+  let hash = keys.length * 33 + 1;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    hash = (hash * 33 + types[i]!) | 0;
+    hash = (hash * 33 + key.length) | 0;
+    if (key.length > 0) {
+      hash = (hash * 33 + key.charCodeAt(0)) | 0;
+      hash = (hash * 33 + key.charCodeAt(key.length - 1)) | 0;
+      hash = (hash * 33 + key.charCodeAt(key.length >> 1)) | 0;
+    }
+  }
+  return hash;
+}
+
+function sameShape(shape: Shape, keys: readonly string[], types: readonly number[]): boolean {
+  if (shape.keys.length !== keys.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    if (shape.keys[i] !== keys[i] || shape.types[i] !== types[i]) return false;
+  }
+  return true;
 }
 
 function getShapeWithTypes(keys: readonly string[], types: readonly number[]): Shape {
-  const signature = shapeSignature(keys, types);
-  let shape = shapeCache.get(signature);
-  if (shape === undefined) {
+  const slot = shapeHash(keys, types) & (MAX_CACHED_SHAPES - 1);
+  let shape = shapeSlots[slot];
+  if (shape === null || !sameShape(shape, keys, types)) {
     shape = buildShape(keys, types);
-    if (shapeCache.size >= MAX_CACHED_SHAPES) {
-      const oldest = shapeCache.keys().next().value;
-      if (oldest !== undefined) shapeCache.delete(oldest);
-    }
-    shapeCache.set(signature, shape);
+    shapeSlots[slot] = shape;
   }
   // Avoid compiling a specialized function for one-off layouts. The generic
   // writer is cheaper for cold schemas; specialize only after reuse.
   shape.uses++;
-  if (shape.uses === 2 && shape.encode === null &&
-      !shape.types.some((type) => type === T.OBJECT || type === T.ARRAY)) {
+  if (shape.uses === 2 && shape.encode === null && !shape.composite) {
     shape.encode = compileEncoder(shape);
   }
   lastShape = shape;
@@ -147,7 +214,6 @@ function getShape(value: Record<string, unknown>, keys: string[]): Shape {
   const types = new Array<number>(keys.length);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i]!;
-    if (key.includes('\0')) throw new TypeError('Field names must not contain NUL');
     types[i] = valueType(value[key]);
   }
   return getShapeWithTypes(keys, types);
@@ -231,7 +297,7 @@ ${body}`;
 
 function compileEncoder(shape: Shape): GeneratedEncoder | null {
   const { keys, types, header } = shape;
-  if (types.some((type) => type === T.OBJECT || type === T.ARRAY)) return null;
+  if (shape.composite) return null;
   const { code: fields, fixedBytes, stringCount } = buildFieldCode(keys, types, true);
   const minTotal = header.byteLength + fixedBytes + stringCount * 2;
   const source = `"use strict"; return function encode(o) {
@@ -262,7 +328,7 @@ ${fields}
 
 function compileManyEncoder(shape: Shape): GeneratedManyEncoder | null {
   const { header } = shape;
-  if (shape.types.some((type) => type === T.OBJECT || type === T.ARRAY)) return null;
+  if (shape.composite) return null;
   const { code: fields, fixedBytes, stringCount } = buildFieldCode(shape.keys, shape.types, false);
   const base = header.byteLength + 4;
   const minRow = fixedBytes + stringCount * 2;
@@ -398,7 +464,23 @@ function writeValue(value: unknown, type: number): void {
     ensure(8); state.dv.setFloat64(state.pos, value as number, true); state.pos += 8; return;
   }
   const string = value as string;
-  const maxBytes = string.length * 3;
+  const len = string.length;
+  if (len > MAX_STRING_BYTES) throw new RangeError('String exceeds uint16 byte length');
+  let ascii = true;
+  for (let i = 0; i < len; i++) {
+    if (string.charCodeAt(i) > 0x7f) { ascii = false; break; }
+  }
+  if (ascii) {
+    ensure(2 + len);
+    const start = state.pos;
+    state.buf[start] = len & 0xff;
+    state.buf[start + 1] = len >>> 8;
+    let q = start + 2;
+    for (let i = 0; i < len; i++) state.buf[q++] = string.charCodeAt(i);
+    state.pos = q;
+    return;
+  }
+  const maxBytes = len * 3;
   ensure(2 + maxBytes);
   const { written } = utf8Encoder.encodeInto(string, state.buf.subarray(state.pos + 2, state.pos + 2 + maxBytes));
   if (written > MAX_STRING_BYTES) throw new RangeError('String exceeds uint16 byte length');
@@ -407,6 +489,60 @@ function writeValue(value: unknown, type: number): void {
   state.buf[start + 1] = written >>> 8;
   state.pos = start + 2 + written;
 }
+function writeFlatPayload(values: readonly unknown[], types: readonly number[], headerLength: number, bodyMinBytes: number): void {
+  let buf = state.buf;
+  let dv = state.dv;
+  let p = headerLength;
+  let remainingMin = bodyMinBytes;
+  for (let i = 0; i < types.length; i++) {
+    const type = types[i]!;
+    if (type === T.BOOL) {
+      buf[p++] = values[i] ? 1 : 0;
+      remainingMin -= 1;
+    } else if (type === T.I32) {
+      dv.setInt32(p, values[i] as number, true);
+      p += 4;
+      remainingMin -= 4;
+    } else if (type === T.F64) {
+      dv.setFloat64(p, values[i] as number, true);
+      p += 8;
+      remainingMin -= 8;
+    } else {
+      const string = values[i] as string;
+      const len = string.length;
+      if (len > MAX_STRING_BYTES) throw new RangeError('String exceeds uint16 byte length');
+      const tail = remainingMin - 2;
+      const required = p + 2 + len * 3 + tail;
+      if (required > buf.byteLength) {
+        grow(p, required);
+        buf = state.buf;
+        dv = state.dv;
+      }
+      let q = p + 2;
+      let j = 0;
+      for (; j < len; j++) {
+        const code = string.charCodeAt(j);
+        if (code > 0x7f) break;
+        buf[q++] = code;
+      }
+      if (j === len) {
+        buf[p] = len & 0xff;
+        buf[p + 1] = len >>> 8;
+        p = q;
+      } else {
+        const { written } = utf8Encoder.encodeInto(string.slice(j), buf.subarray(q));
+        const total = j + written;
+        if (total > MAX_STRING_BYTES) throw new RangeError('String exceeds uint16 byte length');
+        buf[p] = total & 0xff;
+        buf[p + 1] = total >>> 8;
+        p = p + 2 + total;
+      }
+      remainingMin -= 2;
+    }
+  }
+  state.pos = p;
+}
+
 /**
  * Encodes an object, recursively supporting nested objects and arrays. The returned view aliases an internal reusable buffer
  * and is valid until the next encodeSimple() call; copy it to retain it.
@@ -420,21 +556,25 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array {
     return state.buf.subarray(0, state.pos);
   }
   const keys = Object.keys(value);
-  const shape = getShape(value, keys);
+  const values = new Array<unknown>(keys.length);
+  const types = new Array<number>(keys.length);
+  for (let i = 0; i < keys.length; i++) {
+    const fieldValue = value[keys[i]!];
+    values[i] = fieldValue;
+    types[i] = valueType(fieldValue);
+  }
+  const shape = getShapeWithTypes(keys, types);
   if (shape.encode !== null && shape.encode(value)) {
     return state.buf.subarray(0, state.pos);
   }
-  if (shape.types.some((type) => type === T.OBJECT || type === T.ARRAY)) {
+  if (shape.composite) {
     state.pos = 0; writeRaw(shape.header); writeObjectPayload(value, shape.keys, shape.types);
     return state.buf.subarray(0, state.pos);
   }
   state.pos = 0;
-  ensure(shape.header.byteLength);
+  ensure(shape.header.byteLength + shape.bodyMinBytes);
   state.buf.set(shape.header, 0);
-  state.pos = shape.header.byteLength;
-  for (let i = 0; i < shape.keys.length; i++) {
-    writeValue(value[shape.keys[i]!], shape.types[i]!);
-  }
+  writeFlatPayload(values, shape.types, shape.header.byteLength, shape.bodyMinBytes);
   return state.buf.subarray(0, state.pos);
 }
 
@@ -472,13 +612,13 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
   try { schema = inferManyShape(values); } catch (error) {
     if (!(error instanceof TypeError) || error.message !== 'heterogeneous') throw error;
   }
-  if (schema && !schema.types.some((type) => type === T.OBJECT || type === T.ARRAY)) {
-    const shape = getShapeWithTypes(schema.keys, schema.types);
+  const shape = schema !== null ? getShapeWithTypes(schema.keys, schema.types) : null;
+  if (shape !== null && !shape.composite) {
     if (shape.encodeMany === null) shape.encodeMany = compileManyEncoder(shape);
     if (shape.encodeMany !== null) shape.encodeMany(values);
     else {
       writeRaw(shape.header); ensure(4); state.dv.setUint32(state.pos, values.length, true); state.pos += 4;
-      for (const row of values) writeObjectPayload(row, schema.keys, schema.types);
+      for (const row of values) writeObjectPayload(row, schema!.keys, schema!.types);
     }
   } else {
     // Keep the many-frame API distinct from an empty-schema primitive frame,
@@ -1293,7 +1433,7 @@ describe('simple schema-header encoder', () => {
     // 5. Cold encoding: a fresh layout each operation forces shape discovery
     // and generated-code compilation. No warmup is performed for this category.
     {
-      const COLD_LAYOUTS = 100;
+      const COLD_LAYOUTS = 2000;
       const coldSets = Array.from({ length: ROUNDS }, (_, round) =>
         Array.from({ length: COLD_LAYOUTS }, (_, i) => {
           const value: Record<string, unknown> = {};
