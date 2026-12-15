@@ -64,6 +64,7 @@ interface Shape {
   readonly header: Uint8Array;
   encode: GeneratedEncoder | null;
   encodeMany: GeneratedManyEncoder | null;
+  uses: number;
 }
 
 const shapeCache = new Map<string, Shape>();
@@ -109,9 +110,7 @@ function buildShape(keys: readonly string[], types: readonly number[]): Shape {
     header[p++] = 0;
   }
   header[p] = 0;
-  const shape: Shape = { keys: [...keys], types: [...types], header, encode: null, encodeMany: null };
-  shape.encode = compileEncoder(shape);
-  return shape;
+  return { keys: [...keys], types: [...types], header, encode: null, encodeMany: null, uses: 0 };
 }
 
 function shapeSignature(keys: readonly string[], types: readonly number[]): string {
@@ -132,6 +131,13 @@ function getShapeWithTypes(keys: readonly string[], types: readonly number[]): S
       if (oldest !== undefined) shapeCache.delete(oldest);
     }
     shapeCache.set(signature, shape);
+  }
+  // Avoid compiling a specialized function for one-off layouts. The generic
+  // writer is cheaper for cold schemas; specialize only after reuse.
+  shape.uses++;
+  if (shape.uses === 2 && shape.encode === null &&
+      !shape.types.some((type) => type === T.OBJECT || type === T.ARRAY)) {
+    shape.encode = compileEncoder(shape);
   }
   lastShape = shape;
   return shape;
@@ -415,6 +421,9 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array {
   }
   const keys = Object.keys(value);
   const shape = getShape(value, keys);
+  if (shape.encode !== null && shape.encode(value)) {
+    return state.buf.subarray(0, state.pos);
+  }
   if (shape.types.some((type) => type === T.OBJECT || type === T.ARRAY)) {
     state.pos = 0; writeRaw(shape.header); writeObjectPayload(value, shape.keys, shape.types);
     return state.buf.subarray(0, state.pos);
