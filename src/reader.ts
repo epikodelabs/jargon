@@ -20,12 +20,23 @@ export const defaultDecodeLimits: DecodeLimits = {
 };
 
 
+const ASCII_CHARS = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i));
+
+interface KeyCacheEntry {
+  bytes: Uint8Array;
+  key: string;
+}
+
+const KEY_CACHE_SIZE = 256;
+const KEY_CACHE_MASK = KEY_CACHE_SIZE - 1;
+const keyCache = new Array<KeyCacheEntry | undefined>(KEY_CACHE_SIZE);
+
 /**
  * Bounds-checked reader over an existing byte range. Reads are little-endian;
  * `bytes()` returns a zero-copy view, while `copyBytes()` makes an owned copy.
  */
 export class Reader {
-  private readonly view: DataView;
+  private view: DataView | null = null;
   private offset = 0;
   private readonly startOffset: number;
 
@@ -43,7 +54,10 @@ export class Reader {
     this.offset = start;
     this.startOffset = start;
     this.endOffset = end;
-    this.view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  }
+
+  private getView(): DataView {
+    return this.view ??= new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
   }
 
   private readonly endOffset: number;
@@ -70,35 +84,35 @@ export class Reader {
     const offset = this.offset;
     if (offset + 2 > this.endOffset) throw new BinaryCodecError('Truncated input');
     this.offset = offset + 2;
-    return this.view.getUint16(offset, true);
+    return this.data[offset]! | (this.data[offset + 1]! << 8);
   }
 
   u32(): number {
     const offset = this.offset;
     if (offset + 4 > this.endOffset) throw new BinaryCodecError('Truncated input');
     this.offset = offset + 4;
-    return this.view.getUint32(offset, true);
+    return this.getView().getUint32(offset, true);
   }
 
   i32(): number {
     const offset = this.offset;
     if (offset + 4 > this.endOffset) throw new BinaryCodecError('Truncated input');
     this.offset = offset + 4;
-    return this.view.getInt32(offset, true);
+    return this.getView().getInt32(offset, true);
   }
 
   f32(): number {
     const offset = this.offset;
     if (offset + 4 > this.endOffset) throw new BinaryCodecError('Truncated input');
     this.offset = offset + 4;
-    return this.view.getFloat32(offset, true);
+    return this.getView().getFloat32(offset, true);
   }
 
   f64(): number {
     const offset = this.offset;
     if (offset + 8 > this.endOffset) throw new BinaryCodecError('Truncated input');
     this.offset = offset + 8;
-    return this.view.getFloat64(offset, true);
+    return this.getView().getFloat64(offset, true);
   }
 
   /**
@@ -113,8 +127,9 @@ export class Reader {
     if (HOST_LITTLE_ENDIAN && absolute % 4 === 0) {
       result = new Uint32Array(this.data.buffer, absolute, length);
     } else {
+      const view = this.getView();
       result = new Uint32Array(length);
-      for (let i = 0; i < length; i++) result[i] = this.view.getUint32(this.offset + i * 4, true);
+      for (let i = 0; i < length; i++) result[i] = view.getUint32(this.offset + i * 4, true);
     }
     this.offset += byteLength;
     return result;
@@ -129,8 +144,9 @@ export class Reader {
     if (HOST_LITTLE_ENDIAN && absolute % 4 === 0) {
       result = new Int32Array(this.data.buffer, absolute, length);
     } else {
+      const view = this.getView();
       result = new Int32Array(length);
-      for (let i = 0; i < length; i++) result[i] = this.view.getInt32(this.offset + i * 4, true);
+      for (let i = 0; i < length; i++) result[i] = view.getInt32(this.offset + i * 4, true);
     }
     this.offset += byteLength;
     return result;
@@ -145,8 +161,9 @@ export class Reader {
     if (HOST_LITTLE_ENDIAN && absolute % 4 === 0) {
       result = new Float32Array(this.data.buffer, absolute, length);
     } else {
+      const view = this.getView();
       result = new Float32Array(length);
-      for (let i = 0; i < length; i++) result[i] = this.view.getFloat32(this.offset + i * 4, true);
+      for (let i = 0; i < length; i++) result[i] = view.getFloat32(this.offset + i * 4, true);
     }
     this.offset += byteLength;
     return result;
@@ -161,8 +178,9 @@ export class Reader {
     if (HOST_LITTLE_ENDIAN && absolute % 8 === 0) {
       result = new Float64Array(this.data.buffer, absolute, length);
     } else {
+      const view = this.getView();
       result = new Float64Array(length);
-      for (let i = 0; i < length; i++) result[i] = this.view.getFloat64(this.offset + i * 8, true);
+      for (let i = 0; i < length; i++) result[i] = view.getFloat64(this.offset + i * 8, true);
     }
     this.offset += byteLength;
     return result;
@@ -196,38 +214,78 @@ export class Reader {
 
   /**
    * Reads a varuint byte length followed by UTF-8 bytes and decodes the string.
-   * ASCII payloads are decoded directly from the input without a subarray view.
+   * Short ASCII payloads are decoded inline; longer payloads use native TextDecoder.
    */
   readUtf8String(tooLongMessage: string, invalidMessage: string): string {
     const length = this.varuint();
     if (length > this.limits.maxStringBytes) throw new BinaryCodecError(tooLongMessage);
+    if (length === 0) return '';
     const offset = this.offset;
-    if (offset + length > this.endOffset) throw new BinaryCodecError('Truncated input');
+    const end = offset + length;
+    if (end > this.endOffset) throw new BinaryCodecError('Truncated input');
     const data = this.data;
-    this.offset = offset + length;
-    if (length <= 64) {
+    this.offset = end;
+    if (length === 1) {
+      const b = data[offset]!;
+      if (b < 0x80) return ASCII_CHARS[b]!;
+      try { return utf8Decoder.decode(data.subarray(offset, end)); }
+      catch { throw new BinaryCodecError(invalidMessage); }
+    }
+    if (length <= 32) {
       let result = '';
-      for (let i = offset; i < offset + length; i++) {
+      for (let i = offset; i < end; i++) {
         const byte = data[i]!;
         if (byte >= 0x80) {
-          try { return utf8Decoder.decode(data.subarray(offset, offset + length)); }
+          try { return utf8Decoder.decode(data.subarray(offset, end)); }
           catch { throw new BinaryCodecError(invalidMessage); }
         }
-        result += String.fromCharCode(byte);
+        result += ASCII_CHARS[byte]!;
       }
       return result;
     }
-    let i = offset;
+    try { return utf8Decoder.decode(data.subarray(offset, end)); }
+    catch { throw new BinaryCodecError(invalidMessage); }
+  }
+
+  /**
+   * Reads an object key string, interning repeated short ASCII keys in a
+   * bounded direct-mapped cache to avoid repeated decoding and allocation.
+   */
+  readKeyString(tooLongMessage: string, invalidMessage: string): string {
+    const length = this.varuint();
+    if (length > this.limits.maxStringBytes) throw new BinaryCodecError(tooLongMessage);
+    if (length === 0) return '';
+    const offset = this.offset;
     const end = offset + length;
-    while (i < end && data[i]! < 0x80) i++;
-    if (i === end) {
-      let result = '';
-      for (let start = offset; start < end; start += 4096) {
-        const chunkEnd = Math.min(end, start + 4096);
-        result += String.fromCharCode.apply(null, data.subarray(start, chunkEnd) as unknown as number[]);
+    if (end > this.endOffset) throw new BinaryCodecError('Truncated input');
+    const data = this.data;
+    this.offset = end;
+
+    if (length <= 32) {
+      let hash = length;
+      let ascii = true;
+      for (let i = offset; i < end; i++) {
+        const byte = data[i]!;
+        if (byte >= 0x80) { ascii = false; break; }
+        hash = ((hash * 31) + byte) | 0;
       }
-      return result;
+      if (ascii) {
+        const slot = hash & KEY_CACHE_MASK;
+        const entry = keyCache[slot];
+        if (entry !== undefined && entry.bytes.length === length) {
+          let match = true;
+          for (let i = 0; i < length; i++) {
+            if (entry.bytes[i] !== data[offset + i]) { match = false; break; }
+          }
+          if (match) return entry.key;
+        }
+        let key = '';
+        for (let i = offset; i < end; i++) key += ASCII_CHARS[data[i]!]!;
+        keyCache[slot] = { bytes: data.slice(offset, end), key };
+        return key;
+      }
     }
+
     try { return utf8Decoder.decode(data.subarray(offset, end)); }
     catch { throw new BinaryCodecError(invalidMessage); }
   }
@@ -295,23 +353,36 @@ export class Reader {
   }
 
   /**
-   * Reads a zig-zag encoded safe integer. Most values terminate within seven
-   * bytes and are decoded with plain Number arithmetic; wider varints fall back
-   * to exact BigInt decoding with a safe-integer range check.
+   * Reads a zig-zag encoded safe integer. One- and two-byte values take fast
+   * bitwise paths; wider values decode with Number arithmetic or fall back to BigInt.
    */
   zigzagInt(): number {
     const data = this.data;
     let offset = this.offset;
     const end = this.endOffset;
-    let value = 0;
-    let multiplier = 1;
-    for (let i = 0; i < 7; i++) {
+    if (offset >= end) throw new BinaryCodecError('Truncated input');
+    const b0 = data[offset++]!;
+    if (b0 < 0x80) {
+      this.offset = offset;
+      return (b0 >>> 1) ^ -(b0 & 1);
+    }
+    if (offset >= end) throw new BinaryCodecError('Truncated input');
+    const b1 = data[offset++]!;
+    if (b1 < 0x80) {
+      if (b1 === 0) throw new BinaryCodecError('Non-canonical varint');
+      this.offset = offset;
+      const zz = (b0 & 0x7f) | (b1 << 7);
+      return (zz >>> 1) ^ -(zz & 1);
+    }
+    let value = (b0 & 0x7f) + (b1 & 0x7f) * 0x80;
+    let multiplier = 0x4000;
+    for (let i = 2; i < 7; i++) {
       if (offset >= end) throw new BinaryCodecError('Truncated input');
       const byte = data[offset++]!;
       const payload = byte & 0x7f;
       value += payload * multiplier;
       if ((byte & 0x80) === 0) {
-        if (i > 0 && payload === 0) throw new BinaryCodecError('Non-canonical varint');
+        if (payload === 0) throw new BinaryCodecError('Non-canonical varint');
         this.offset = offset;
         return value % 2 === 0 ? value / 2 : -(value + 1) / 2;
       }

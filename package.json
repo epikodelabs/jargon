@@ -14,6 +14,8 @@
     }
   },
   "scripts": {
+    "dev": "npm run build && node server.mjs",
+    "start": "node server.mjs",
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
     "bench": "npm run build && node bench.mjs",

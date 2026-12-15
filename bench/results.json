@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-15T04:56:08.232Z",
+  "generatedAt": "2026-12-15T11:42:42.916Z",
   "runtime": {
-    "node": "v22.16.0",
-    "platform": "linux",
+    "node": "v22.22.3",
+    "platform": "win32",
     "arch": "x64"
   },
   "config": {
@@ -28,39 +28,39 @@
       "results": [
         {
           "name": "JSON stringify",
-          "msPerCall": 0.001426167999999997,
-          "opsPerSecond": 701179.6646678386,
-          "mibPerSecond": 142.43246896195376
+          "msPerCall": 0.002459600000000009,
+          "opsPerSecond": 406570.17401203304,
+          "mibPerSecond": 82.58766848045639
         },
         {
           "name": "JSON parse",
-          "msPerCall": 0.0015733280000000036,
-          "opsPerSecond": 635595.3748995744,
-          "mibPerSecond": 129.1101597343534
+          "msPerCall": 0.0034129000000000078,
+          "opsPerSecond": 293005.94802074414,
+          "mibPerSecond": 59.51906864969111
         },
         {
           "name": "Binary tuples encode",
-          "msPerCall": 0.013461071000000003,
-          "opsPerSecond": 74288.29399978647,
-          "mibPerSecond": 12.823277677499153
+          "msPerCall": 0.0087483,
+          "opsPerSecond": 114307.92268212109,
+          "mibPerSecond": 19.731267934287946
         },
         {
           "name": "Binary tuples decode",
-          "msPerCall": 0.009339570999999979,
-          "opsPerSecond": 107071.29909928436,
-          "mibPerSecond": 18.482117783518284
+          "msPerCall": 0.005755899999999968,
+          "opsPerSecond": 173734.776490211,
+          "mibPerSecond": 29.989237351158323
         },
         {
           "name": "Binary columns encode",
-          "msPerCall": 0.014099027999999975,
-          "opsPerSecond": 70926.87524274735,
-          "mibPerSecond": 12.243046206414482
+          "msPerCall": 0.0054733000000000516,
+          "opsPerSecond": 182705.13218716142,
+          "mibPerSecond": 31.537655759693354
         },
         {
           "name": "Binary columns decode",
-          "msPerCall": 0.009964301999999975,
-          "opsPerSecond": 100358.25891266669,
-          "mibPerSecond": 17.32334600753085
+          "msPerCall": 0.005088099999999997,
+          "opsPerSecond": 196537.01774729282,
+          "mibPerSecond": 33.92524739480972
         }
       ]
     },
@@ -69,44 +69,44 @@
       "sizes": {
         "json": 21847,
         "tuples": 13028,
-        "columns": 13028
+        "columns": 12601
       },
       "results": [
         {
           "name": "JSON stringify",
-          "msPerCall": 0.05614860899999997,
-          "opsPerSecond": 1780988.0205580883,
-          "mibPerSecond": 37106.74789918189
+          "msPerCall": 0.15879476190476194,
+          "opsPerSecond": 629743.6943164131,
+          "mibPerSecond": 13120.661248903922
         },
         {
           "name": "JSON parse",
-          "msPerCall": 0.13005249284785447,
-          "opsPerSecond": 768920.2860339462,
-          "mibPerSecond": 16020.39479158747
+          "msPerCall": 0.24240871670702194,
+          "opsPerSecond": 412526.41967021837,
+          "mibPerSecond": 8594.95610288168
         },
         {
           "name": "Binary tuples encode",
-          "msPerCall": 0.5815958265895955,
-          "opsPerSecond": 171940.71110583338,
-          "mibPerSecond": 2136.2720339649177
+          "msPerCall": 0.13135748031496056,
+          "opsPerSecond": 761281.3504052178,
+          "mibPerSecond": 9458.516533927133
         },
         {
           "name": "Binary tuples decode",
-          "msPerCall": 0.33801185135135137,
-          "opsPerSecond": 295847.61481056333,
-          "mibPerSecond": 3675.7495172043027
+          "msPerCall": 0.1961978431372548,
+          "opsPerSecond": 509689.59903418843,
+          "mibPerSecond": 6332.622619836242
         },
         {
           "name": "Binary columns encode",
-          "msPerCall": 0.859989461538461,
-          "opsPerSecond": 116280.49467153587,
-          "mibPerSecond": 1444.7234006698316
+          "msPerCall": 0.11591680185399769,
+          "opsPerSecond": 862687.7070500478,
+          "mibPerSecond": 10367.133900201467
         },
         {
           "name": "Binary columns decode",
-          "msPerCall": 0.3869654710424689,
-          "opsPerSecond": 258420.98968314705,
-          "mibPerSecond": 3210.7435737533947
+          "msPerCall": 0.17774432624113412,
+          "opsPerSecond": 562605.8626723001,
+          "mibPerSecond": 6760.975337537435
         }
       ]
     },
@@ -115,44 +115,44 @@
       "sizes": {
         "json": 221388,
         "tuples": 132265,
-        "columns": 132265
+        "columns": 127916
       },
       "results": [
         {
           "name": "JSON stringify",
-          "msPerCall": 0.9308561481481471,
-          "opsPerSecond": 1074279.8465578256,
-          "mibPerSecond": 226814.90580534353
+          "msPerCall": 2.0865285714285626,
+          "opsPerSecond": 479264.94450796803,
+          "mibPerSecond": 101188.19001648905
         },
         {
           "name": "JSON parse",
-          "msPerCall": 1.527905560606059,
-          "opsPerSecond": 654490.7131585672,
-          "mibPerSecond": 138183.96568751227
+          "msPerCall": 2.0711040816326465,
+          "opsPerSecond": 482834.2567949083,
+          "mibPerSecond": 101941.7862351524
         },
         {
           "name": "Binary tuples encode",
-          "msPerCall": 11.880892333333273,
-          "opsPerSecond": 84168.76207137907,
-          "mibPerSecond": 10616.856875773385
+          "msPerCall": 1.0916195652173923,
+          "opsPerSecond": 916070.0594449802,
+          "mibPerSecond": 115551.00098847419
         },
         {
           "name": "Binary tuples decode",
-          "msPerCall": 5.092183650000015,
-          "opsPerSecond": 196379.40591557356,
-          "mibPerSecond": 24770.853160308205
+          "msPerCall": 1.3909616438356214,
+          "opsPerSecond": 718927.0850362687,
+          "mibPerSecond": 90683.8330291005
         },
         {
           "name": "Binary columns encode",
-          "msPerCall": 11.218252222222267,
-          "opsPerSecond": 89140.44542688185,
-          "mibPerSecond": 11243.973745714691
+          "msPerCall": 0.7566082706766963,
+          "opsPerSecond": 1321687.9047669128,
+          "mibPerSecond": 161232.9769384045
         },
         {
           "name": "Binary columns decode",
-          "msPerCall": 4.878810380952408,
-          "opsPerSecond": 204967.99873677135,
-          "mibPerSecond": 25854.198792380394
+          "msPerCall": 1.309498717948722,
+          "opsPerSecond": 763650.9958302673,
+          "mibPerSecond": 93157.94065725754
         }
       ]
     },
@@ -161,44 +161,44 @@
       "sizes": {
         "json": 2243914,
         "tuples": 1344431,
-        "columns": 1344431
+        "columns": 1300852
       },
       "results": [
         {
           "name": "JSON stringify",
-          "msPerCall": 9.28641972727283,
-          "opsPerSecond": 1076841.268614156,
-          "mibPerSecond": 2304400.633259835
+          "msPerCall": 14.010049999999865,
+          "opsPerSecond": 713773.32700455,
+          "mibPerSecond": 1527448.617260063
         },
         {
           "name": "JSON parse",
-          "msPerCall": 17.296633166666652,
-          "opsPerSecond": 578147.1979917792,
-          "mibPerSecond": 1237213.6989922763
+          "msPerCall": 17.97368333333331,
+          "opsPerSecond": 556368.9876217181,
+          "mibPerSecond": 1190609.131326866
         },
         {
           "name": "Binary tuples encode",
-          "msPerCall": 123.7617020000016,
-          "opsPerSecond": 80800.44018786903,
-          "mibPerSecond": 103598.22902890868
+          "msPerCall": 10.61223000000009,
+          "opsPerSecond": 942309.015164571,
+          "mibPerSecond": 1208180.8581988518
         },
         {
           "name": "Binary tuples decode",
-          "msPerCall": 107.72975450000013,
-          "opsPerSecond": 92824.86576166836,
-          "mibPerSecond": 119015.33804018551
+          "msPerCall": 33.70696666666663,
+          "opsPerSecond": 296674.5746922746,
+          "mibPerSecond": 380381.10268412536
         },
         {
           "name": "Binary columns encode",
-          "msPerCall": 136.9381680000006,
-          "opsPerSecond": 73025.65928879636,
-          "mibPerSecond": 93629.79902581766
+          "msPerCall": 11.001310000000013,
+          "opsPerSecond": 908982.6575198761,
+          "mibPerSecond": 1127674.0150452098
         },
         {
           "name": "Binary columns decode",
-          "msPerCall": 87.32900100000006,
-          "opsPerSecond": 114509.49725166321,
-          "mibPerSecond": 146818.2734485157
+          "msPerCall": 26.113074999999753,
+          "opsPerSecond": 382949.9206815013,
+          "mibPerSecond": 475083.51346814376
         }
       ]
     }

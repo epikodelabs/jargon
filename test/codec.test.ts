@@ -126,4 +126,75 @@ describe('binary object codec', () => {
       expect(() => decode(bytes)).toThrow(/header flags/);
     });
   });
+
+  describe('Phase 3 extensions', () => {
+    it('supports omitFieldNames with a shared schema and rejects mismatches', () => {
+      const input: User = { id: 42, name: 'Alice', active: true };
+      const fullBytes = encode(input, { schema });
+      const compactBytes = encode(input, { schema, omitFieldNames: true });
+      expect(compactBytes.byteLength).toBeLessThan(fullBytes.byteLength);
+      expect(Buffer.from(compactBytes).includes(Buffer.from('active'))).toBe(false);
+      expect(decode<User>(compactBytes, { schema })).toEqual(input);
+
+      expect(() => encode(input, { omitFieldNames: true })).toThrow(/requires an explicit schema/);
+      expect(() => decode(compactBytes)).toThrow(/without a schema/);
+      const wrongFields = defineSchema<{ id: number; title: string; active: boolean }>(['id', 'title', 'active']);
+      expect(() => decode(compactBytes, { schema: wrongFields })).toThrow(/does not match/);
+      const wrongVersion = defineSchema<User>(['id', 'name', 'active'], 2);
+      expect(() => decode(compactBytes, { schema: wrongVersion })).toThrow(/does not match/);
+    });
+
+    it('round-trips homogeneous and mixed columns in TypedColumns mode', () => {
+      const rows = Array.from({ length: 13 }, (_, i) => ({
+        id: i - 5,
+        flag: i % 2 === 0,
+        score: i === 3 ? NaN : i === 4 ? Infinity : i * 1.25,
+        label: i % 3 === 0 ? `item-${i}` : `café-${i}`,
+        created: new Date(1_700_000_000_000 + i * 1000),
+        mixed: i % 2 === 0 ? i : `s-${i}`,
+      }));
+      const colSchema = defineSchema(['id', 'flag', 'score', 'label', 'created', 'mixed']);
+      const bytes = encodeMany(rows, { schema: colSchema, mode: 'columns', omitFieldNames: true });
+      const out = decodeMany(bytes, { schema: colSchema });
+      expect(out.length).toBe(rows.length);
+      for (let i = 0; i < rows.length; i++) {
+        expect(out[i]!.id).toBe(rows[i]!.id);
+        expect(out[i]!.flag).toBe(rows[i]!.flag);
+        if (Number.isNaN(rows[i]!.score)) expect(Number.isNaN(out[i]!.score as number)).toBe(true);
+        else expect(out[i]!.score).toBe(rows[i]!.score);
+        expect(out[i]!.label).toBe(rows[i]!.label);
+        expect(out[i]!.created).toEqual(rows[i]!.created);
+        expect(out[i]!.mixed).toBe(rows[i]!.mixed);
+      }
+    });
+
+    it('round-trips large float64 numeric arrays via Tag.Float64Array', () => {
+      const samples = Array.from({ length: 32 }, (_, i) => (i === 5 ? NaN : i === 6 ? -Infinity : Math.sin(i * 0.25)));
+      const out = decode<{ samples: number[] }>(encode({ samples }));
+      expect(Array.isArray(out.samples)).toBe(true);
+      expect(out.samples.length).toBe(samples.length);
+      for (let i = 0; i < samples.length; i++) {
+        if (Number.isNaN(samples[i])) expect(Number.isNaN(out.samples[i])).toBe(true);
+        else expect(out.samples[i]).toBe(samples[i]);
+      }
+    });
+
+    it('supports zero-copy encodeTo and encodeManyTo with reusable Writer', async () => {
+      const { encodeTo, encodeManyTo, Writer } = await import('../src/index.js');
+      const writer = new Writer();
+      const input: User = { id: 9, name: 'Grace', active: true };
+      const view = encodeTo(input, writer, { schema });
+      expect(decode<User>(view, { schema })).toEqual(input);
+
+      writer.reset();
+      const list: User[] = [
+        { id: 1, name: 'A', active: true },
+        { id: 2, name: 'B', active: false },
+        { id: 3, name: 'C', active: true },
+        { id: 4, name: 'D', active: false },
+      ];
+      const colView = encodeManyTo(list, writer, { schema, mode: 'columns' });
+      expect(decodeMany<User>(colView, { schema })).toEqual(list);
+    });
+  });
 });
