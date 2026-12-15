@@ -761,9 +761,41 @@ describe('simple schema-header encoder', () => {
     }
   });
 
-  it('rejects unsupported values and NUL field names on encode', () => {
-    expect(() => encodeSimple({ nested: {} })).toThrowError(/Unsupported value type/);
-    expect(() => encodeSimple({ list: [] })).toThrowError(/Unsupported value type/);
+  it('round-trips nested objects with an independent header per object', () => {
+    const payload = {
+      id: 7,
+      profile: {
+        name: 'Ada',
+        active: true,
+        address: {
+          city: 'London',
+          coordinates: { latitude: 51.5072, longitude: -0.1276 },
+        },
+      },
+      metadata: { created: '2026-12-15', revision: 3 },
+    };
+
+    expect(decodeSimple(encodeSimple(payload))).toEqual(payload);
+  });
+
+  it('encodes arrays sequentially and gives objects inside arrays their own headers', () => {
+    const payload = {
+      tags: ['typescript', 'binary', 'codec'],
+      scores: [1, 2.5, -3],
+      users: [
+        { id: 1, name: 'Ada', preferences: { theme: 'dark' } },
+        { id: 2, name: 'Grace', preferences: { theme: 'light' } },
+      ],
+      groups: [
+        [{ value: 1 }, { value: 2 }],
+        [{ value: 3 }],
+      ],
+    };
+
+    expect(decodeSimple(encodeSimple(payload))).toEqual(payload);
+  });
+
+  it('keeps rejecting unsupported scalar values and NUL field names on encode', () => {
     expect(() => encodeSimple({ nil: null })).toThrowError(/Unsupported value type/);
     expect(() => encodeSimple({ missing: undefined })).toThrowError(/Unsupported value type/);
     expect(() => encodeSimple({ big: 1n })).toThrowError(/Unsupported value type/);
