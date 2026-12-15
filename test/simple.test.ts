@@ -453,11 +453,11 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
       writeRaw(shape.header); ensure(4); state.dv.setUint32(state.pos, values.length, true); state.pos += 4;
       for (const row of values) writeObjectPayload(row, schema.keys, schema.types);
     }
-  } else if (schema && schema.types.every((type) => type === T.OBJECT)) {
-    writeRaw(Uint8Array.of(0)); ensure(4); state.dv.setUint32(state.pos, values.length, true); state.pos += 4;
-    for (const row of values) writeObject(row);
   } else {
-    writeRaw(Uint8Array.of(0)); ensure(4); state.dv.setUint32(state.pos, values.length, true); state.pos += 4;
+    // Reserved empty-header marker distinguishes heterogeneous rows from the
+    // valid homogeneous collection whose objects have no fields.
+    writeRaw(Uint8Array.of(0, 0xff));
+    ensure(4); state.dv.setUint32(state.pos, values.length, true); state.pos += 4;
     for (const row of values) writeObject(row);
   }
   return state.buf.subarray(0, state.pos);
@@ -855,8 +855,8 @@ export function decodeSimpleMany(input: Uint8Array | ArrayBuffer): Record<string
   const cached = lastManyDecoder;
   const decoder = cached !== null && matchesLastHeader(u8, cached) ? cached : resolveManyDecoder(u8);
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  if (decoder.headerLength === 1) {
-    let p = 1; const count = readU32(dv, p); p += 4;
+  if (decoder.headerLength === 1 && u8.byteLength > 1 && u8[1] === 0xff) {
+    let p = 2; const count = readU32(dv, p); p += 4;
     if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
     const cursor = { p }; const out: Record<string, unknown>[] = new Array(count);
     for (let i = 0; i < count; i++) out[i] = readObjectAt(dv, u8, cursor);
@@ -936,6 +936,16 @@ describe('simple schema-header encoder', () => {
     };
 
     expect(decodeSimple(encodeSimple(payload))).toEqual(payload);
+
+    const heterogeneous = [
+      { id: 1, name: 'Ada' },
+      { name: 'Grace', active: true },
+      { id: 3, name: 'Linus', score: 9.5 },
+    ];
+    expect(decodeSimple(encodeSimple({ heterogeneous }))).toEqual({ heterogeneous });
+    expect(decodeSimple(encodeSimple({ mixed: [{ value: 1 }, { value: 'two' }] }))).toEqual({
+      mixed: [{ value: 1 }, { value: 'two' }],
+    });
   });
 
   it('keeps rejecting unsupported scalar values and NUL field names on encode', () => {
@@ -1036,6 +1046,7 @@ describe('simple schema-header encoder', () => {
     expect(Object.keys(decodeSimpleMany(frame)[0]!)).toEqual(['id', 'score', 'active', 'label']);
 
     expect(decodeSimpleMany(encodeSimpleMany([]))).toEqual([]);
+    expect(decodeSimpleMany(encodeSimpleMany([{}, {}]))).toEqual([{}, {}]);
 
     expect(decodeSimpleMany(encodeSimpleMany([{ a: 1 }, { a: 'x' }]))).toEqual([{ a: 1 }, { a: 'x' }]);
     expect(decodeSimpleMany(encodeSimpleMany([{ a: 1 }, { b: 1 }]))).toEqual([{ a: 1 }, { b: 1 }]);
