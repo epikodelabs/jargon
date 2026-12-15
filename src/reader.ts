@@ -1,6 +1,7 @@
 import { BinaryCodecError } from './errors.js';
 
 const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 export interface DecodeLimits {
   maxBytes: number;
@@ -58,41 +59,46 @@ export class Reader {
 
   skip(size: number): void { this.need(size); this.offset += size; }
 
-  u8(): number { this.need(1); return this.data[this.offset++]!; }
+  u8(): number {
+    const offset = this.offset;
+    if (offset >= this.endOffset) throw new BinaryCodecError('Truncated input');
+    this.offset = offset + 1;
+    return this.data[offset]!;
+  }
 
   u16(): number {
-    this.need(2);
-    const n = this.view.getUint16(this.offset, true);
-    this.offset += 2;
-    return n;
+    const offset = this.offset;
+    if (offset + 2 > this.endOffset) throw new BinaryCodecError('Truncated input');
+    this.offset = offset + 2;
+    return this.view.getUint16(offset, true);
   }
 
   u32(): number {
-    this.need(4);
-    const n = this.view.getUint32(this.offset, true);
-    this.offset += 4;
-    return n;
+    const offset = this.offset;
+    if (offset + 4 > this.endOffset) throw new BinaryCodecError('Truncated input');
+    this.offset = offset + 4;
+    return this.view.getUint32(offset, true);
   }
 
   i32(): number {
-    this.need(4);
-    const n = this.view.getInt32(this.offset, true);
-    this.offset += 4;
-    return n;
+    const offset = this.offset;
+    if (offset + 4 > this.endOffset) throw new BinaryCodecError('Truncated input');
+    this.offset = offset + 4;
+    return this.view.getInt32(offset, true);
   }
 
   f32(): number {
-    this.need(4);
-    const n = this.view.getFloat32(this.offset, true);
-    this.offset += 4;
-    return n;
+    const offset = this.offset;
+    if (offset + 4 > this.endOffset) throw new BinaryCodecError('Truncated input');
+    this.offset = offset + 4;
+    return this.view.getFloat32(offset, true);
   }
 
   f64(): number {
-    this.need(8);
-    const n = this.view.getFloat64(this.offset, true);
-    this.offset += 8;
-    return n;
+    const offset = this.offset;
+    if (offset + 8 > this.endOffset) throw new BinaryCodecError('Truncated input');
+    this.offset = offset + 8;
+    return this.view.getFloat64(offset, true);
   }
 
   /**
@@ -171,10 +177,79 @@ export class Reader {
 
   /** Zero-copy byte view into the original input. */
   bytes(length: number): Uint8Array {
-    this.need(length);
-    const result = this.data.subarray(this.offset, this.offset + length);
-    this.offset += length;
-    return result;
+    const offset = this.offset;
+    if (!Number.isSafeInteger(length) || length < 0 || offset + length > this.endOffset) {
+      throw new BinaryCodecError('Truncated input');
+    }
+    this.offset = offset + length;
+    return this.data.subarray(offset, offset + length);
+  }
+
+  /** Zero-copy view of the next `length` bytes without advancing the cursor. */
+  peekBytes(length: number): Uint8Array {
+    const offset = this.offset;
+    if (!Number.isSafeInteger(length) || length < 0 || offset + length > this.endOffset) {
+      throw new BinaryCodecError('Truncated input');
+    }
+    return this.data.subarray(offset, offset + length);
+  }
+
+  /**
+   * Reads a varuint byte length followed by UTF-8 bytes and decodes the string.
+   * ASCII payloads are decoded directly from the input without a subarray view.
+   */
+  readUtf8String(tooLongMessage: string, invalidMessage: string): string {
+    const length = this.varuint();
+    if (length > this.limits.maxStringBytes) throw new BinaryCodecError(tooLongMessage);
+    const offset = this.offset;
+    if (offset + length > this.endOffset) throw new BinaryCodecError('Truncated input');
+    const data = this.data;
+    this.offset = offset + length;
+    if (length <= 64) {
+      let result = '';
+      for (let i = offset; i < offset + length; i++) {
+        const byte = data[i]!;
+        if (byte >= 0x80) {
+          try { return utf8Decoder.decode(data.subarray(offset, offset + length)); }
+          catch { throw new BinaryCodecError(invalidMessage); }
+        }
+        result += String.fromCharCode(byte);
+      }
+      return result;
+    }
+    let i = offset;
+    const end = offset + length;
+    while (i < end && data[i]! < 0x80) i++;
+    if (i === end) {
+      let result = '';
+      for (let start = offset; start < end; start += 4096) {
+        const chunkEnd = Math.min(end, start + 4096);
+        result += String.fromCharCode.apply(null, data.subarray(start, chunkEnd) as unknown as number[]);
+      }
+      return result;
+    }
+    try { return utf8Decoder.decode(data.subarray(offset, end)); }
+    catch { throw new BinaryCodecError(invalidMessage); }
+  }
+
+  /** True when the next bytes equal `expected`; does not advance the cursor. */
+  matchesNext(expected: Uint8Array): boolean {
+    const length = expected.length;
+    const offset = this.offset;
+    if (offset + length > this.endOffset) return false;
+    const data = this.data;
+    for (let i = 0; i < length; i++) if (data[offset + i] !== expected[i]) return false;
+    return true;
+  }
+
+  /** Zero-copy view of bytes at `position` (relative to the reader start) without moving the cursor. */
+  viewAt(position: number, length: number): Uint8Array {
+    if (!Number.isSafeInteger(position) || !Number.isSafeInteger(length) || position < 0 || length < 0 ||
+        position + length > this.endOffset - this.startOffset) {
+      throw new BinaryCodecError('Invalid reader range');
+    }
+    const start = this.startOffset + position;
+    return this.data.subarray(start, start + length);
   }
 
   /** Owned copy for values that must outlive or be independent of the frame. */
@@ -193,21 +268,60 @@ export class Reader {
    * allocation/conversion on the common length/count path.
    */
   varuint(): number {
-    let value = 0;
-    let multiplier = 1;
-    for (let i = 0; i < 8; i++) {
-      if (this.offset >= this.endOffset) throw new BinaryCodecError('Truncated input');
-      const byte = this.data[this.offset++]!;
+    let offset = this.offset;
+    const end = this.endOffset;
+    if (offset >= end) throw new BinaryCodecError('Truncated input');
+    const first = this.data[offset++]!;
+    if (first < 0x80) {
+      this.offset = offset;
+      return first;
+    }
+    let value = first & 0x7f;
+    let multiplier = 0x80;
+    for (let i = 1; i < 8; i++) {
+      if (offset >= end) throw new BinaryCodecError('Truncated input');
+      const byte = this.data[offset++]!;
       const payload = byte & 0x7f;
       if (i === 7 && payload > 0x0f) throw new BinaryCodecError('Varint exceeds safe integer range');
       value += payload * multiplier;
       if ((byte & 0x80) === 0) {
-        if (i > 0 && payload === 0) throw new BinaryCodecError('Non-canonical varint');
+        if (payload === 0) throw new BinaryCodecError('Non-canonical varint');
+        this.offset = offset;
         return value;
       }
       multiplier *= 0x80;
     }
     throw new BinaryCodecError('Varint exceeds safe integer range');
+  }
+
+  /**
+   * Reads a zig-zag encoded safe integer. Most values terminate within seven
+   * bytes and are decoded with plain Number arithmetic; wider varints fall back
+   * to exact BigInt decoding with a safe-integer range check.
+   */
+  zigzagInt(): number {
+    const data = this.data;
+    let offset = this.offset;
+    const end = this.endOffset;
+    let value = 0;
+    let multiplier = 1;
+    for (let i = 0; i < 7; i++) {
+      if (offset >= end) throw new BinaryCodecError('Truncated input');
+      const byte = data[offset++]!;
+      const payload = byte & 0x7f;
+      value += payload * multiplier;
+      if ((byte & 0x80) === 0) {
+        if (i > 0 && payload === 0) throw new BinaryCodecError('Non-canonical varint');
+        this.offset = offset;
+        return value % 2 === 0 ? value / 2 : -(value + 1) / 2;
+      }
+      multiplier *= 0x80;
+    }
+    const n = this.varuintBigInt();
+    const integer = n % 2n === 0n ? n / 2n : -((n + 1n) / 2n);
+    const number = Number(integer);
+    if (!Number.isSafeInteger(number)) throw new BinaryCodecError('Decoded integer exceeds safe integer range');
+    return number;
   }
 
   /**

@@ -26,7 +26,17 @@ export interface LayoutPlan {
 
 const plans = new Map<string, LayoutPlan>();
 const schemaPlans = new WeakMap<SchemaLike, LayoutPlan>();
+const fieldArrayPlans = new WeakMap<readonly string[], LayoutPlan>();
 const MAX_CACHED_PLANS = 512;
+
+/**
+ * Builds the factory function that returns compiled accessors. Field names are
+ * embedded exclusively as JSON.stringify string literals and the parameter list
+ * is a constant, so generated source never contains caller-controlled code.
+ */
+function compileFactory(parameters: string, body: string): (...args: unknown[]) => unknown {
+  return new Function(parameters, body) as (...args: unknown[]) => unknown; // NOSONAR
+}
 
 function compile(fields: readonly string[]): LayoutPlan {
   const frozenFields = Object.freeze([...fields]);
@@ -38,24 +48,34 @@ function compile(fields: readonly string[]): LayoutPlan {
   let setters: LayoutPlan['setters'];
   try {
     const encodeSource = frozenFields.map((field) => `  writeValue(row[${literal(field)}], writer);`).join('\n');
-    encodeRow = new Function('writeValue', `"use strict"; return function encodeRow(row, writer) {\n${encodeSource}\n};`)(writeValue) as LayoutPlan['encodeRow'];
-    const decodeSource = frozenFields.map((field) => `  row[${literal(field)}] = readValue(reader);`).join('\n');
-    decodeRow = new Function('readValue', `"use strict"; return function decodeRow(reader, row) {\n${decodeSource}\n};`)(readValue) as LayoutPlan['decodeRow'];
+    encodeRow = compileFactory('writeValue', `"use strict"; return function encodeRow(row, writer) {\n${encodeSource}\n};`)(writeValue) as LayoutPlan['encodeRow'];
+    const decodeSource = frozenFields.map((field) => field === '__proto__'
+      ? `  Object.defineProperty(row, ${literal(field)}, { value: readValue(reader), enumerable: true, configurable: true, writable: true });`
+      : `  row[${literal(field)}] = readValue(reader);`).join('\n');
+    decodeRow = compileFactory('readValue', `"use strict"; return function decodeRow(reader, row) {\n${decodeSource}\n};`)(readValue) as LayoutPlan['decodeRow'];
     const getterSource = frozenFields.map((field) => `function (row) { return row[${literal(field)}]; }`).join(', ');
-    getters = new Function(`"use strict"; return [${getterSource}];`)() as LayoutPlan['getters'];
-    const setterSource = frozenFields.map((field) => `function (row, value) { row[${literal(field)}] = value; }`).join(', ');
-    setters = new Function(`"use strict"; return [${setterSource}];`)() as LayoutPlan['setters'];
+    getters = compileFactory('', `"use strict"; return [${getterSource}];`)() as LayoutPlan['getters'];
+    const setterSource = frozenFields.map((field) => field === '__proto__'
+      ? `function (row, value) { Object.defineProperty(row, ${literal(field)}, { value, enumerable: true, configurable: true, writable: true }); }`
+      : `function (row, value) { row[${literal(field)}] = value; }`).join(', ');
+    setters = compileFactory('', `"use strict"; return [${setterSource}];`)() as LayoutPlan['setters'];
   } catch {
+    const assign = (row: Row, field: string, value: unknown): void => {
+      if (field === '__proto__') Object.defineProperty(row, field, { value, enumerable: true, configurable: true, writable: true });
+      else row[field] = value;
+    };
     encodeRow = (row, writer) => { for (const field of frozenFields) writeValue(row[field], writer); };
-    decodeRow = (reader, row) => { for (const field of frozenFields) row[field] = readValue(reader); };
+    decodeRow = (reader, row) => { for (const field of frozenFields) assign(row, field, readValue(reader)); };
     getters = frozenFields.map((field) => (row: Row) => row[field]);
-    setters = frozenFields.map((field) => (row: Row, value: unknown) => { row[field] = value; });
+    setters = frozenFields.map((field) => (row: Row, value: unknown) => { assign(row, field, value); });
   }
   return { fields: frozenFields, fieldSet, encodeRow, decodeRow, getters, setters };
 }
 
 /** Returns the cached plan for an explicit field list. */
 export function planForFields(fields: readonly string[]): LayoutPlan {
+  const byIdentity = fieldArrayPlans.get(fields);
+  if (byIdentity) return byIdentity;
   const key = JSON.stringify(fields);
   let plan = plans.get(key);
   if (!plan) {
@@ -63,6 +83,7 @@ export function planForFields(fields: readonly string[]): LayoutPlan {
     if (plans.size >= MAX_CACHED_PLANS) plans.clear();
     plans.set(key, plan);
   }
+  fieldArrayPlans.set(fields, plan);
   return plan;
 }
 
@@ -70,7 +91,7 @@ export function planForFields(fields: readonly string[]): LayoutPlan {
 export function planForSchema(schema: SchemaLike): LayoutPlan {
   let plan = schemaPlans.get(schema);
   if (!plan) {
-    plan = planForFields(schema.fields);
+    plan = fieldArrayPlans.get(schema.fields) ?? planForFields(schema.fields);
     schemaPlans.set(schema, plan);
   }
   return plan;
