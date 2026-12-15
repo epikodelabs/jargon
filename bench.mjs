@@ -1,0 +1,117 @@
+import { performance } from 'node:perf_hooks';
+import { encode, decode, encodeMany, decodeMany, defineSchema } from './dist/index.js';
+
+const encoder = new TextEncoder();
+const schema = defineSchema(['id', 'name', 'active', 'score', 'tags', 'meta'], 1);
+
+const small = {
+  id: 123456,
+  name: 'Ada Lovelace',
+  active: true,
+  score: 98.75,
+  tags: ['typescript', 'worker', 'binary'],
+  meta: { region: 'eu-west', retries: 3, verified: false },
+};
+
+const makeUsers = (count) => Array.from({ length: count }, (_, i) => ({
+  id: i + 1,
+  name: `User ${i + 1}`,
+  active: i % 3 !== 0,
+  score: (i * 17.25) % 100,
+  tags: i % 2 ? ['typescript', 'worker'] : ['javascript', 'protocol'],
+  meta: { region: i % 2 ? 'eu-west' : 'us-east', retries: i % 5, verified: i % 3 === 0 },
+}));
+
+const users = makeUsers(Number(process.env.BENCH_ROWS ?? 1000));
+const jsonSmall = JSON.stringify(small);
+const jsonUsers = JSON.stringify(users);
+const jsonSmallBytes = encoder.encode(jsonSmall).byteLength;
+const jsonUsersBytes = encoder.encode(jsonUsers).byteLength;
+const binarySmall = encode(small, { schema });
+const binaryTuples = encodeMany(users, { schema, mode: 'tuples' });
+const binaryColumns = encodeMany(users, { schema, mode: 'columns' });
+
+// Warm up the JIT and verify semantic round trips before timing.
+for (let i = 0; i < 2_000; i++) {
+  decode(encode(small, { schema }));
+}
+if (JSON.stringify(decode(binarySmall)) !== jsonSmall) throw new Error('Single-object round trip mismatch');
+for (const [label, bytes] of [['tuples', binaryTuples], ['columns', binaryColumns]]) {
+  if (JSON.stringify(decodeMany(bytes)) !== jsonUsers) throw new Error(`${label} round trip mismatch`);
+}
+
+const TARGET_MS = Number(process.env.BENCH_MS ?? 350);
+const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 5);
+
+function measure(name, fn, unitsPerOp = 1) {
+  // Warm up each specific benchmark.
+  for (let i = 0; i < 200; i++) fn();
+  const samples = [];
+  let operations = 0;
+  for (let round = 0; round < ROUNDS; round++) {
+    let count = 0;
+    const start = performance.now();
+    let elapsed = 0;
+    do {
+      fn();
+      count++;
+      elapsed = performance.now() - start;
+    } while (elapsed < TARGET_MS);
+    samples.push((count * unitsPerOp) / (elapsed / 1000));
+    operations += count;
+  }
+  samples.sort((a, b) => a - b);
+  const median = samples[Math.floor(samples.length / 2)];
+  return { name, medianPerSec: median, samplesPerSec: samples, totalOps: operations };
+}
+
+const tests = [
+  measure('single / JSON.stringify', () => JSON.stringify(small)),
+  measure('single / JSON.parse', () => JSON.parse(jsonSmall)),
+  measure('single / JSON stringify + parse', () => JSON.parse(JSON.stringify(small))),
+  measure('single / binary encode', () => encode(small, { schema })),
+  measure('single / binary decode', () => decode(binarySmall)),
+  measure('single / binary encode + decode', () => decode(encode(small, { schema }))),
+  measure('collection / JSON.stringify', () => JSON.stringify(users), users.length),
+  measure('collection / JSON.parse', () => JSON.parse(jsonUsers), users.length),
+  measure('collection / JSON stringify + parse', () => JSON.parse(JSON.stringify(users)), users.length),
+  measure('collection / binary tuples encode', () => encodeMany(users, { schema, mode: 'tuples' }), users.length),
+  measure('collection / binary tuples decode', () => decodeMany(binaryTuples), users.length),
+  measure('collection / binary tuples round trip', () => decodeMany(encodeMany(users, { schema, mode: 'tuples' })), users.length),
+  measure('collection / binary columns encode', () => encodeMany(users, { schema, mode: 'columns' }), users.length),
+  measure('collection / binary columns decode', () => decodeMany(binaryColumns), users.length),
+  measure('collection / binary columns round trip', () => decodeMany(encodeMany(users, { schema, mode: 'columns' })), users.length),
+];
+
+const fmt = (n) => n.toLocaleString('en-US', { maximumFractionDigits: 0 });
+const ratio = (a, b) => `${(a / b).toFixed(2)}x`;
+
+console.log('\nBinary Object Codec vs JSON');
+console.log(`Node ${process.version} | ${process.platform} ${process.arch}`);
+console.log(`Rows: ${users.length} | ${ROUNDS} rounds | ${TARGET_MS}ms minimum per round`);
+console.log('\nEncoded size');
+console.table([
+  { workload: 'single object', JSON: jsonSmallBytes, 'binary object': binarySmall.byteLength, 'binary / JSON': `${(binarySmall.byteLength / jsonSmallBytes * 100).toFixed(1)}%` },
+  { workload: `${users.length} objects`, JSON: jsonUsersBytes, 'binary tuples': binaryTuples.byteLength, 'tuples / JSON': `${(binaryTuples.byteLength / jsonUsersBytes * 100).toFixed(1)}%` },
+  { workload: `${users.length} objects`, JSON: jsonUsersBytes, 'binary columns': binaryColumns.byteLength, 'columns / JSON': `${(binaryColumns.byteLength / jsonUsersBytes * 100).toFixed(1)}%` },
+]);
+
+console.log('\nThroughput (median across rounds)');
+console.table(tests.map(({ name, medianPerSec }) => ({
+  benchmark: name,
+  'units/sec': fmt(medianPerSec),
+  'ops/sec': fmt(medianPerSec / (name.startsWith('collection') ? users.length : 1)),
+})));
+
+const byName = Object.fromEntries(tests.map(x => [x.name, x.medianPerSec]));
+console.log('\nRelative throughput (binary / corresponding JSON operation)');
+for (const mode of ['tuples', 'columns']) {
+  console.log(`${mode} encode vs stringify: ${ratio(byName[`collection / binary ${mode} encode`], byName['collection / JSON.stringify'])}`);
+  console.log(`${mode} decode vs parse:       ${ratio(byName[`collection / binary ${mode} decode`], byName['collection / JSON.parse'])}`);
+  console.log(`${mode} round trip vs JSON:    ${ratio(byName[`collection / binary ${mode} round trip`], byName['collection / JSON stringify + parse'])}`);
+}
+console.log('\nNotes:');
+console.log('- Encode/decode timings are separate; round-trip timings include both operations.');
+console.log('- Collection throughput is reported in objects/sec; each operation processes the full collection.');
+console.log('- JSON byte sizes use UTF-8; binary sizes include this codec\'s complete frame header and field table.');
+console.log('- This is a local microbenchmark, not a cross-machine performance claim. Run on an otherwise idle machine.');

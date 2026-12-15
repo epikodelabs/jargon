@@ -2,11 +2,10 @@ import { performance } from 'node:perf_hooks';
 import { writeFileSync } from 'node:fs';
 import { encode, decode, encodeMany, decodeMany, defineSchema } from '../dist/index.js';
 
-const QUICK = process.argv.includes('--quick');
-const SAMPLE_MS = Number(process.env.BENCH_SAMPLE_MS ?? (QUICK ? 40 : 100));
-const SAMPLES = Number(process.env.BENCH_SAMPLES ?? (QUICK ? 3 : 7));
-const WARMUPS = Number(process.env.BENCH_WARMUPS ?? (QUICK ? 1 : 2));
-const SIZES = (process.env.BENCH_SIZES ?? (QUICK ? '1,100' : '1,100,1000,10000')).split(',').map(Number).filter(n => Number.isInteger(n) && n > 0);
+const SAMPLE_MS = Number(process.env.BENCH_SAMPLE_MS ?? 100);
+const SAMPLES = Number(process.env.BENCH_SAMPLES ?? 7);
+const WARMUPS = Number(process.env.BENCH_WARMUPS ?? 2);
+const SIZES = (process.env.BENCH_SIZES ?? '1,100,1000,10000').split(',').map(Number).filter(n => Number.isInteger(n) && n > 0);
 
 const schema = defineSchema([
   'id', 'name', 'email', 'active', 'score', 'createdAt', 'tags', 'profile',
