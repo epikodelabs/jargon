@@ -1,22 +1,11 @@
 import { BinaryCodecError } from './errors.js';
 import { Reader } from './reader.js';
 import { Writer } from './writer.js';
+import { readUtf8String, writeUtf8String } from './strings.js';
 
 const enum Tag {
   Undefined = 0, Null = 1, False = 2, True = 3, Integer = 4, Float = 5,
   String = 6, Array = 7, Object = 8, Bytes = 9, Date = 10, BigInt = 11,
-}
-const encoder = new TextEncoder();
-const decoder = new TextDecoder('utf-8', { fatal: true });
-
-function writeString(value: string, writer: Writer): void {
-  const bytes = encoder.encode(value); writer.varuint(bytes.byteLength); writer.bytes(bytes);
-}
-function readString(reader: Reader): string {
-  const length = reader.varuint();
-  if (length > reader.limits.maxStringBytes) throw new BinaryCodecError('String exceeds maxStringBytes');
-  try { return decoder.decode(reader.bytes(length)); }
-  catch { throw new BinaryCodecError('Invalid UTF-8 string'); }
 }
 
 export function writeValue(value: unknown, writer: Writer, depth = 0): void {
@@ -28,9 +17,15 @@ export function writeValue(value: unknown, writer: Writer, depth = 0): void {
   if (typeof value === 'number') {
     if (Number.isSafeInteger(value)) {
       writer.u8(Tag.Integer);
-      const integer = BigInt(value);
-      const zigzag = integer >= 0n ? integer * 2n : (-integer * 2n) - 1n;
-      writer.varuintBigInt(zigzag);
+      // The common 53-bit-safe zigzag range fits Number exactly; avoid BigInt
+      // construction and BigInt shifts for these values.
+      if (value >= -(2 ** 52) && value <= 2 ** 52 - 1) {
+        writer.varuint(value >= 0 ? value * 2 : -value * 2 - 1);
+      } else {
+        const integer = BigInt(value);
+        const zigzag = integer >= 0n ? integer * 2n : (-integer * 2n) - 1n;
+        writer.varuintBigInt(zigzag);
+      }
     } else { writer.u8(Tag.Float); writer.f64(value); }
     return;
   }
@@ -42,7 +37,7 @@ export function writeValue(value: unknown, writer: Writer, depth = 0): void {
     writer.u8(negative ? 1 : 0); writer.varuint(bytes.length); writer.bytes(Uint8Array.from(bytes));
     return;
   }
-  if (typeof value === 'string') { writer.u8(Tag.String); writeString(value, writer); return; }
+  if (typeof value === 'string') { writer.u8(Tag.String); writeUtf8String(value, writer); return; }
   if (value instanceof Date) {
     const time = value.getTime(); if (!Number.isFinite(time)) throw new BinaryCodecError('Invalid Date');
     writer.u8(Tag.Date); writer.f64(time); return;
@@ -85,7 +80,7 @@ export function readValue(reader: Reader, depth = 0): unknown {
       return number;
     }
     case Tag.Float: return reader.f64();
-    case Tag.String: return readString(reader);
+    case Tag.String: return readUtf8String(reader, 'String exceeds maxStringBytes', 'Invalid UTF-8 string');
     case Tag.Array: {
       const length = reader.varuint();
       reader.collectionLength(length, 1);
