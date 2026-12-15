@@ -328,6 +328,24 @@ function writeObject(value: Record<string, unknown>): void {
 
 function writeArray(value: readonly unknown[]): void {
   if (value.length > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
+  if (value.length > 0 && value.every((item) =>
+    item === null || (typeof item !== 'object'))) {
+    const types = value.map(valueType);
+    let type = types[0]!;
+    const compatible = types.every((itemType) => {
+      if (itemType === type) return true;
+      if ((itemType === T.I32 || itemType === T.F64) && (type === T.I32 || type === T.F64)) {
+        type = T.F64; return true;
+      }
+      return false;
+    });
+    if (compatible) {
+      writeRaw(Uint8Array.of(3, type));
+      ensure(4); state.dv.setUint32(state.pos, value.length, true); state.pos += 4;
+      for (const item of value) writeValue(item, type);
+      return;
+    }
+  }
   const allObjects = value.length > 0 && value.every((item) =>
     item !== null && typeof item === 'object' && !Array.isArray(item));
   if (allObjects) {
@@ -554,6 +572,16 @@ function readObjectAt(dv: DataView, u8: Uint8Array, cursor: { p: number }): Reco
 function readArrayAt(dv: DataView, u8: Uint8Array, cursor: { p: number }): unknown[] {
   if (cursor.p >= dv.byteLength) throw new Error('Truncated array kind');
   const kind = u8[cursor.p++]!;
+  if (kind === 3) {
+    if (cursor.p >= dv.byteLength) throw new Error('Truncated primitive array type');
+    const type = u8[cursor.p++]!;
+    if (type < T.BOOL || type > T.STR) throw new Error(`Unknown primitive array type: ${type}`);
+    const count = readU32(dv, cursor.p); cursor.p += 4;
+    if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+    const out: unknown[] = new Array(count);
+    for (let i = 0; i < count; i++) out[i] = readPrimitive(dv, u8, type, cursor);
+    return out;
+  }
   if (kind === 1) {
     const end = cursor.p + headerEnd(u8.subarray(cursor.p));
     const fields = parseHeader(u8.subarray(cursor.p, end), end - cursor.p); cursor.p = end;
