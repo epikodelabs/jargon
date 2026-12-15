@@ -20,46 +20,14 @@ const ASCII_CHARS = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i)
 
 function readStr(u8: Uint8Array, start: number, length: number, td: TextDecoder): string {
   if (length === 0) return '';
-  if (length <= 64) {
+  if (length <= 32) {
     let out = '';
-    let p = start;
-    const end = start + length;
-    let valid = true;
-    while (p < end) {
-      const b0 = u8[p++]!;
-      if (b0 < 0x80) {
-        out += ASCII_CHARS[b0]!;
-      } else if (b0 >= 0xc2 && b0 <= 0xdf) {
-        if (p >= end) { valid = false; break; }
-        const b1 = u8[p++]!;
-        if ((b1 & 0xc0) !== 0x80) { valid = false; break; }
-        out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
-      } else if (b0 >= 0xe0 && b0 <= 0xef) {
-        if (p + 1 >= end) { valid = false; break; }
-        const b1 = u8[p++]!;
-        const b2 = u8[p++]!;
-        if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) { valid = false; break; }
-        const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
-        if (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)) { valid = false; break; }
-        out += String.fromCharCode(cp);
-      } else if (b0 >= 0xf0 && b0 <= 0xf4) {
-        if (p + 2 >= end) { valid = false; break; }
-        const b1 = u8[p++]!;
-        const b2 = u8[p++]!;
-        const b3 = u8[p++]!;
-        if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) {
-          valid = false; break;
-        }
-        const cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
-        if (cp < 0x10000 || cp > 0x10ffff) { valid = false; break; }
-        const offset = cp - 0x10000;
-        out += String.fromCharCode(0xd800 | (offset >> 10), 0xdc00 | (offset & 0x3ff));
-      } else {
-        valid = false;
-        break;
-      }
+    for (let i = 0; i < length; i++) {
+      const byte = u8[start + i]!;
+      if (byte >= 0x80) return td.decode(u8.subarray(start, start + length));
+      out += ASCII_CHARS[byte]!;
     }
-    if (valid) return out;
+    return out;
   }
   return td.decode(u8.subarray(start, start + length));
 }
@@ -148,6 +116,11 @@ function writeUtf8(text: string, out: Uint8Array, offset: number): number {
 }
 
 function writeUtf8Text(text: string, start: number, out: Uint8Array, offset: number): number {
+  if (text.length - start > 24) {
+    const tail = start === 0 ? text : text.slice(start);
+    const { written } = utf8Encoder.encodeInto(tail, out.subarray(offset));
+    return offset + written;
+  }
   let p = offset;
   for (let i = start; i < text.length; i++) {
     const code = text.charCodeAt(i);
@@ -445,9 +418,18 @@ function inferObjectSchema(value: Record<string, unknown>): { keys: string[]; ty
 function compatibleObjectSchema(
   a: { keys: string[]; types: number[] }, b: { keys: string[]; types: number[] },
 ): boolean {
-  if (a.keys.length !== b.keys.length || a.keys.some((key, i) => key !== b.keys[i])) return false;
-  return a.types.every((type, i) => type === b.types[i] ||
-    ((type === T.I32 || type === T.F64) && (b.types[i] === T.I32 || b.types[i] === T.F64)));
+  if (a.keys.length !== b.keys.length) return false;
+  for (let i = 0; i < a.keys.length; i++) {
+    if (a.keys[i] !== b.keys[i]) return false;
+  }
+  for (let i = 0; i < a.types.length; i++) {
+    const type = a.types[i]!;
+    const other = b.types[i]!;
+    if (type === other) continue;
+    const numeric = (type === T.I32 || type === T.F64) && (other === T.I32 || other === T.F64);
+    if (!numeric) return false;
+  }
+  return true;
 }
 
 function writeObjectPayload(value: Record<string, unknown>, keys: readonly string[], types: readonly number[]): void {
@@ -462,33 +444,58 @@ function writeObject(value: Record<string, unknown>): void {
 
 function writeArray(value: readonly unknown[]): void {
   if (value.length > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
-  if (value.length > 0 && value.every((item) =>
-    item === null || (typeof item !== 'object'))) {
-    const types = value.map(valueType);
-    let type = types[0]!;
-    const compatible = types.every((itemType) => {
-      if (itemType === type) return true;
-      if ((itemType === T.I32 || itemType === T.F64) && (type === T.I32 || type === T.F64)) {
-        type = T.F64; return true;
+  if (value.length > 0) {
+    let allPrimitive = true;
+    const types = new Array<number>(value.length);
+    let type = -1;
+    let compatible = true;
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      if (item !== null && typeof item === 'object') { allPrimitive = false; break; }
+      const itemType = valueType(item);
+      types[i] = itemType;
+      if (!compatible) continue;
+      if (type === -1) {
+        type = itemType;
+      } else if (itemType !== type) {
+        if ((itemType === T.I32 || itemType === T.F64) && (type === T.I32 || type === T.F64)) {
+          type = T.F64;
+        } else {
+          compatible = false;
+        }
       }
-      return false;
-    });
-    if (compatible) {
+    }
+    if (allPrimitive && compatible) {
       writeRaw(Uint8Array.of(3, type));
       ensure(4); state.dv.setUint32(state.pos, value.length, true); state.pos += 4;
-      for (const item of value) writeValue(item, type);
+      for (let i = 0; i < value.length; i++) writeValue(value[i], type);
       return;
     }
   }
-  const allObjects = value.length > 0 && value.every((item) =>
-    item !== null && typeof item === 'object' && !Array.isArray(item));
+  let allObjects = value.length > 0;
   if (allObjects) {
-    const schemas = value.map((item) => inferObjectSchema(item as Record<string, unknown>));
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+        allObjects = false;
+        break;
+      }
+    }
+  }
+  if (allObjects) {
+    const schemas = new Array<{ keys: string[]; types: number[] }>(value.length);
+    for (let i = 0; i < value.length; i++) {
+      schemas[i] = inferObjectSchema(value[i] as Record<string, unknown>);
+    }
     const first = schemas[0]!;
-    const homogeneous = schemas.every((schema) => compatibleObjectSchema(first, schema));
+    let homogeneous = true;
+    for (let i = 1; i < schemas.length; i++) {
+      if (!compatibleObjectSchema(first, schemas[i]!)) { homogeneous = false; break; }
+    }
     if (homogeneous) {
       const types = [...first.types];
-      for (const schema of schemas) {
+      for (let r = 0; r < schemas.length; r++) {
+        const schema = schemas[r]!;
         for (let i = 0; i < types.length; i++) {
           if (schema.types[i] === T.F64) types[i] = T.F64;
         }
@@ -496,17 +503,20 @@ function writeArray(value: readonly unknown[]): void {
       writeRaw(Uint8Array.of(1));
       writeRaw(writeHeader(first.keys, types));
       ensure(4); state.dv.setUint32(state.pos, value.length, true); state.pos += 4;
-      for (const item of value) writeObjectPayload(item as Record<string, unknown>, first.keys, types);
+      for (let i = 0; i < value.length; i++) {
+        writeObjectPayload(value[i] as Record<string, unknown>, first.keys, types);
+      }
       return;
     }
     writeRaw(Uint8Array.of(2));
     ensure(4); state.dv.setUint32(state.pos, value.length, true); state.pos += 4;
-    for (const item of value) writeObject(item as Record<string, unknown>);
+    for (let i = 0; i < value.length; i++) writeObject(value[i] as Record<string, unknown>);
     return;
   }
   writeRaw(Uint8Array.of(0));
   ensure(4); state.dv.setUint32(state.pos, value.length, true); state.pos += 4;
-  for (const item of value) {
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
     const type = valueType(item);
     writeRaw(Uint8Array.of(type));
     writeValue(item, type);
@@ -640,22 +650,32 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array {
   return state.buf.subarray(0, state.pos);
 }
 
-function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: string[]; types: number[] } {
+function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: string[]; types: number[] } | null {
   const first = rows[0]!;
+  if (first === null || typeof first !== 'object' || Array.isArray(first)) {
+    throw new TypeError('encodeSimpleMany() expects plain objects');
+  }
   const keys = Object.keys(first);
   const types = new Array<number>(keys.length).fill(0);
-  for (const row of rows) {
-    if (row === null || typeof row !== 'object' || Array.isArray(row)) throw new TypeError('encodeSimpleMany() expects plain objects');
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r]!;
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+      throw new TypeError('encodeSimpleMany() expects plain objects');
+    }
     const actual = Object.keys(row);
-    if (actual.length !== keys.length || actual.some((key, i) => key !== keys[i])) {
-      throw new TypeError('heterogeneous');
+    if (actual.length !== keys.length) return null;
+    for (let i = 0; i < keys.length; i++) {
+      if (actual[i] !== keys[i]) return null;
     }
     for (let i = 0; i < keys.length; i++) {
-      const type = valueType(row[keys[i]!]), current = types[i]!;
-      if (!current) types[i] = type;
-      else if (current !== type) {
-        if ((current === T.I32 || current === T.F64) && (type === T.I32 || type === T.F64)) types[i] = T.F64;
-        else throw new TypeError('heterogeneous');
+      const type = valueType(row[keys[i]!]);
+      const current = types[i]!;
+      if (current === 0) {
+        types[i] = type;
+      } else if (current !== type) {
+        const numeric = (current === T.I32 || current === T.F64) && (type === T.I32 || type === T.F64);
+        if (!numeric) return null;
+        types[i] = T.F64;
       }
     }
   }
@@ -670,10 +690,7 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
     ensure(5); state.buf[0] = 0; state.dv.setUint32(1, 0, true); state.pos = 5;
     return state.buf.subarray(0, state.pos);
   }
-  let schema: { keys: string[]; types: number[] } | null = null;
-  try { schema = inferManyShape(values); } catch (error) {
-    if (!(error instanceof TypeError) || error.message !== 'heterogeneous') throw error;
-  }
+  const schema = inferManyShape(values);
   const shape = schema !== null ? getShapeWithTypes(schema.keys, schema.types) : null;
   if (shape !== null && !shape.composite) {
     if (shape.encodeMany === null) shape.encodeMany = compileManyEncoder(shape);
