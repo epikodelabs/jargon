@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+/// <reference types="jasmine" />
 import { BinaryCodecError } from '../src/errors.js';
 import { Reader } from '../src/reader.js';
 import { Writer } from '../src/writer.js';
@@ -26,15 +26,15 @@ describe('Writer / Reader', () => {
   });
 
   it('rejects out-of-range writes and maxBytes overflow', () => {
-    expect(() => new Writer({ maxBytes: 1 }).bytes(new Uint8Array(2))).toThrow(BinaryCodecError);
-    expect(() => new Writer().u8(256)).toThrow(BinaryCodecError);
-    expect(() => new Writer().u16(-1)).toThrow(BinaryCodecError);
+    expect(() => new Writer({ maxBytes: 1 }).bytes(new Uint8Array(2))).toThrowError(BinaryCodecError);
+    expect(() => new Writer().u8(256)).toThrowError(BinaryCodecError);
+    expect(() => new Writer().u16(-1)).toThrowError(BinaryCodecError);
   });
 
   it('rejects truncated and non-canonical varints', () => {
-    expect(() => new Reader(new Uint8Array([0x80])).varuint()).toThrow('Truncated input');
-    expect(() => new Reader(new Uint8Array([0x80, 0x00])).varuint()).toThrow('Non-canonical varint');
-    expect(() => new Reader(new Uint8Array(10).fill(0xff)).varuintBigInt()).toThrow();
+    expect(() => new Reader(new Uint8Array([0x80])).varuint()).toThrowError('Truncated input');
+    expect(() => new Reader(new Uint8Array([0x80, 0x00])).varuint()).toThrowError('Non-canonical varint');
+    expect(() => new Reader(new Uint8Array(10).fill(0xff)).varuintBigInt()).toThrowError();
   });
 
   it('supports bounded sub-readers and zero-copy byte views', () => {
@@ -65,7 +65,7 @@ describe('Writer / Reader', () => {
     for (const malformed of [[0x80, 0x00], [0x81, 0x00],
       [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x10],
       [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80]]) {
-      expect(() => new Reader(new Uint8Array(malformed)).varuint()).toThrow(BinaryCodecError);
+      expect(() => new Reader(new Uint8Array(malformed)).varuint()).toThrowError(BinaryCodecError);
     }
   });
 
