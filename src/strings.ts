@@ -2,7 +2,7 @@ import type { Reader } from './reader.js';
 import type { Writer } from './writer.js';
 
 export const utf8Encoder = new TextEncoder();
-export const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+export const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** Writes a varuint byte length followed by the UTF-8 bytes of `value`. */
 export function writeUtf8String(value: string, writer: Writer): void {
