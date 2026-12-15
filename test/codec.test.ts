@@ -1,4 +1,26 @@
-import { describe, expect, it } from 'vitest';
+/// <reference types="jasmine" />
+
+const testEncoder = new TextEncoder();
+
+function toBytes(value: ArrayBuffer | Uint8Array): Uint8Array {
+  return value instanceof Uint8Array ? value : new Uint8Array(value);
+}
+
+function indexOfBytes(haystack: ArrayBuffer | Uint8Array, needle: string, from = 0): number {
+  const bytes = toBytes(haystack);
+  const pattern = testEncoder.encode(needle);
+  outer: for (let i = from; i + pattern.length <= bytes.length; i++) {
+    for (let j = 0; j < pattern.length; j++) {
+      if (bytes[i + j] !== pattern[j]) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function containsBytes(haystack: ArrayBuffer | Uint8Array, needle: string): boolean {
+  return indexOfBytes(haystack, needle) !== -1;
+}
 import { decode, decodeMany, defineSchema, encode, encodeMany, type ObjectSchema } from '../src/index.js';
 
 type User = { id: number; name: string; active: boolean; extra?: unknown };
@@ -27,28 +49,28 @@ describe('binary object codec', () => {
   });
   it('rejects truncated data', () => {
     const bytes = new Uint8Array(encode({ x: 1 }));
-    expect(() => decode(bytes.subarray(0, bytes.length - 1))).toThrow();
+    expect(() => decode(bytes.subarray(0, bytes.length - 1))).toThrowError();
   });
 
   it('keeps field names in every frame and validates the schema on decode', () => {
     const bytes = encode<User>({ id: 7, name: 'Ada', active: true }, { schema });
-    expect(Buffer.from(bytes).includes(Buffer.from('name'))).toBe(true);
+    expect(containsBytes(bytes, 'name')).toBe(true);
     expect(decode<User>(bytes)).toEqual({ id: 7, name: 'Ada', active: true });
 
     const other = defineSchema<User>(['id', 'name'], 1);
-    expect(() => decode(bytes, { schema: other })).toThrow(/does not match/);
+    expect(() => decode(bytes, { schema: other })).toThrowError(/does not match/);
     const versioned = defineSchema<User>(['id', 'name', 'active'], 2);
-    expect(() => decode(bytes, { schema: versioned })).toThrow(/does not match/);
+    expect(() => decode(bytes, { schema: versioned })).toThrowError(/does not match/);
   });
 
   it('round-trips repeated encodes with different schemas, versions and modes (header cache)', () => {
     const other = defineSchema<{ x: number; y: string }>(['x', 'y'], 3);
     for (let i = 0; i < 3; i++) {
       const a = encode<User>({ id: i, name: `n${i}`, active: i % 2 === 0 }, { schema });
-      expect(Buffer.from(a).includes(Buffer.from('active'))).toBe(true);
+      expect(containsBytes(a, 'active')).toBe(true);
       expect(decode<User>(a, { schema })).toEqual({ id: i, name: `n${i}`, active: i % 2 === 0 });
       const b = encode({ x: i, y: 'why' }, { schema: other, schemaVersion: 3 });
-      expect(Buffer.from(b).includes(Buffer.from('y'))).toBe(true);
+      expect(containsBytes(b, 'y')).toBe(true);
       expect(decode(b, { schema: other })).toEqual({ x: i, y: 'why' });
     }
   });
@@ -74,7 +96,7 @@ describe('binary object codec', () => {
     it('rejects oversized zigzag integers', () => {
       // Tag.Integer + varuint zigzag of 2^54 (decodes to 2^53, outside the safe range).
       const frame = new Uint8Array([0x42, 0x58, 1, 0, 1, 0, 0, 1, 1, 0x6e, 4, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20]);
-      expect(() => decode(frame)).toThrow(/safe integer/i);
+      expect(() => decode(frame)).toThrowError(/safe integer/i);
     });
   });
 
@@ -123,7 +145,7 @@ describe('binary object codec', () => {
     it('rejects unknown header flags', () => {
       const bytes = new Uint8Array(encode({ x: 1 }));
       bytes[3] = 0x02;
-      expect(() => decode(bytes)).toThrow(/header flags/);
+      expect(() => decode(bytes)).toThrowError(/header flags/);
     });
   });
 
@@ -133,15 +155,15 @@ describe('binary object codec', () => {
       const fullBytes = encode(input, { schema });
       const compactBytes = encode(input, { schema, omitFieldNames: true });
       expect(compactBytes.byteLength).toBeLessThan(fullBytes.byteLength);
-      expect(Buffer.from(compactBytes).includes(Buffer.from('active'))).toBe(false);
+      expect(containsBytes(compactBytes, 'active')).toBe(false);
       expect(decode<User>(compactBytes, { schema })).toEqual(input);
 
-      expect(() => encode(input, { omitFieldNames: true })).toThrow(/requires an explicit schema/);
-      expect(() => decode(compactBytes)).toThrow(/without a schema/);
+      expect(() => encode(input, { omitFieldNames: true })).toThrowError(/requires an explicit schema/);
+      expect(() => decode(compactBytes)).toThrowError(/without a schema/);
       const wrongFields = defineSchema<{ id: number; title: string; active: boolean }>(['id', 'title', 'active']);
-      expect(() => decode(compactBytes, { schema: wrongFields })).toThrow(/does not match/);
+      expect(() => decode(compactBytes, { schema: wrongFields })).toThrowError(/does not match/);
       const wrongVersion = defineSchema<User>(['id', 'name', 'active'], 2);
-      expect(() => decode(compactBytes, { schema: wrongVersion })).toThrow(/does not match/);
+      expect(() => decode(compactBytes, { schema: wrongVersion })).toThrowError(/does not match/);
     });
 
     it('round-trips homogeneous and mixed columns in TypedColumns mode', () => {
@@ -217,10 +239,9 @@ describe('binary object codec', () => {
 
       const bytes = encode(payload);
       // "methods" appears only once in the payload for all 3 homogeneous route structs.
-      const buf = Buffer.from(bytes);
-      const firstIdx = buf.indexOf('methods');
+      const firstIdx = indexOfBytes(bytes, 'methods');
       expect(firstIdx).toBeGreaterThan(-1);
-      expect(buf.indexOf('methods', firstIdx + 1)).toBe(-1);
+      expect(indexOfBytes(bytes, 'methods', firstIdx + 1)).toBe(-1);
 
       expect(decode(bytes)).toEqual(payload);
     });
@@ -228,7 +249,7 @@ describe('binary object codec', () => {
     it('enforces maxDepth across recursive structs and struct arrays', () => {
       let deep: Record<string, unknown> = { leaf: 1 };
       for (let i = 0; i < 140; i++) deep = { child: deep };
-      expect(() => encode(deep)).toThrow(/depth/i);
+      expect(() => encode(deep)).toThrowError(/depth/i);
     });
   });
 
@@ -261,34 +282,34 @@ describe('binary object codec', () => {
     it('enforces decode limits even when header caches were warmed', () => {
       const bytes = encode({ aa: 1, bb: 2, cc: 3 });
       decode(bytes);
-      expect(() => decode(bytes, { limits: { maxFields: 2 } })).toThrow(/maxFields/);
-      expect(() => decode(bytes, { limits: { maxCollectionLength: 2 } })).toThrow(/limit/i);
-      expect(() => decode(bytes, { limits: { maxStringBytes: 1 } })).toThrow(/too long/i);
+      expect(() => decode(bytes, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
+      expect(() => decode(bytes, { limits: { maxCollectionLength: 2 } })).toThrowError(/limit/i);
+      expect(() => decode(bytes, { limits: { maxStringBytes: 1 } })).toThrowError(/too long/i);
 
       const nested = encode({ o: { aa: 1, bb: 2, cc: 3 } });
       decode(nested);
-      expect(() => decode(nested, { limits: { maxFields: 2 } })).toThrow(/maxFields/);
-      expect(() => decode(nested, { limits: { maxCollectionLength: 2 } })).toThrow(/limit/i);
-      expect(() => decode(nested, { limits: { maxStringBytes: 1 } })).toThrow(/maxStringBytes/);
+      expect(() => decode(nested, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
+      expect(() => decode(nested, { limits: { maxCollectionLength: 2 } })).toThrowError(/limit/i);
+      expect(() => decode(nested, { limits: { maxStringBytes: 1 } })).toThrowError(/maxStringBytes/);
 
       const structArray = encode({ r: [{ aa: 1, bb: 2, cc: 3 }, { aa: 4, bb: 5, cc: 6 }] });
       decode(structArray);
-      expect(() => decode(structArray, { limits: { maxFields: 2 } })).toThrow(/maxFields/);
-      expect(() => decode(structArray, { limits: { maxStringBytes: 1 } })).toThrow(/maxStringBytes/);
+      expect(() => decode(structArray, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
+      expect(() => decode(structArray, { limits: { maxStringBytes: 1 } })).toThrowError(/maxStringBytes/);
     });
 
     it('validates schemaVersion before using the header write cache', () => {
-      expect(() => encode({ a: 1 }, { schemaVersion: 1.5 })).toThrow(/uint16/);
-      expect(() => encode({ a: 1 }, { schemaVersion: Number.NaN })).toThrow(/uint16/);
+      expect(() => encode({ a: 1 }, { schemaVersion: 1.5 })).toThrowError(/uint16/);
+      expect(() => encode({ a: 1 }, { schemaVersion: Number.NaN })).toThrowError(/uint16/);
 
       const mutableSchema = { fields: ['a'], version: 0 };
       encode({ a: 1 }, { schema: mutableSchema as unknown as ObjectSchema<{ a: number }>, omitFieldNames: true });
       mutableSchema.version = 0.5;
-      expect(() => encode({ a: 2 }, { schema: mutableSchema as unknown as ObjectSchema<{ a: number }> })).toThrow(/uint16/);
+      expect(() => encode({ a: 2 }, { schema: mutableSchema as unknown as ObjectSchema<{ a: number }> })).toThrowError(/uint16/);
     });
 
     it('rejects bigints that exceed the decoder limit at encode time', () => {
-      expect(() => encode({ n: 2n ** 8200n })).toThrow(/BigInt is too large/);
+      expect(() => encode({ n: 2n ** 8200n })).toThrowError(/BigInt is too large/);
       const largest = 1n << 8191n;
       expect(decode<{ n: bigint }>(encode({ n: largest })).n).toBe(largest);
     });
