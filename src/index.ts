@@ -187,14 +187,16 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
 
 function assertSchemaMatches(decoded: Record<string, unknown>, schema?: ObjectSchema<object>): void {
   if (schema === undefined) return;
-  const keys = Object.keys(decoded);
-  if (keys.length !== schema.fields.length) {
-    throw new BinaryCodecError('Frame schema does not match supplied schema');
-  }
-  for (let i = 0; i < keys.length; i++) {
-    if (keys[i] !== schema.fields[i]) {
+  const fields = schema.fields;
+  let i = 0;
+  for (const key in decoded) {
+    if (i >= fields.length || key !== fields[i]) {
       throw new BinaryCodecError('Frame schema does not match supplied schema');
     }
+    i++;
+  }
+  if (i !== fields.length) {
+    throw new BinaryCodecError('Frame schema does not match supplied schema');
   }
 }
 

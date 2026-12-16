@@ -11,4 +11,10 @@ export function defineSchema<T extends object>(fields: readonly (keyof T & strin
   return Object.freeze({ fields: Object.freeze([...fields]), version });
 }
 
-export function inferFields(value: object): string[] { return Object.keys(value); }
+export function inferFields(value: object): string[] {
+  const fields: string[] = [];
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) fields.push(key);
+  }
+  return fields;
+}
