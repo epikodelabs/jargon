@@ -1192,6 +1192,31 @@ function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: strin
 
 let manyShapeA: Shape | null = null;
 let manyShapeB: Shape | null = null;
+let compositeShapeA: Shape | null = null;
+let compositeShapeB: Shape | null = null;
+
+/** Tries the cached homogeneous-object-array frame with composite fields in one validated pass. */
+function tryCompositeManyFrame(shape: Shape, values: readonly Record<string, unknown>[]): boolean {
+  const fn = shape.encodeRow ??= compileRowEncoder(shape);
+  if (fn === null) return false;
+  const header = shape.header;
+  const base = 3 + header.byteLength + 4;
+  state.pos = 0;
+  if (base > state.buf.byteLength) grow(0, base);
+  const buf = state.buf;
+  buf[0] = 0;
+  buf[1] = 0xfe;
+  buf[2] = 1;
+  buf.set(header, 3);
+  state.dv.setUint32(3 + header.byteLength, values.length, true);
+  state.pos = base;
+  for (let i = 0; i < values.length; i++) { // NOSONAR: hot-path indexed loop
+    const row = values[i];
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) return false;
+    if (!fn(row as Record<string, unknown>)) return false;
+  }
+  return true;
+}
 
 export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Uint8Array { // NOSONAR: hot-path state machine
   if (!Array.isArray(values)) throw new TypeError('encodeSimpleMany() expects an array');
@@ -1224,6 +1249,19 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
       state.pos = 0;
     }
   }
+  const cachedCompositeA = compositeShapeA;
+  if (cachedCompositeA !== null && tryCompositeManyFrame(cachedCompositeA, values)) {
+    return state.buf.subarray(0, state.pos);
+  }
+  state.pos = 0;
+  const cachedCompositeB = compositeShapeB;
+  if (cachedCompositeB !== null && cachedCompositeB !== cachedCompositeA
+      && tryCompositeManyFrame(cachedCompositeB, values)) {
+    compositeShapeB = compositeShapeA;
+    compositeShapeA = cachedCompositeB;
+    return state.buf.subarray(0, state.pos);
+  }
+  state.pos = 0;
   const schema = inferManyShape(values);
   let hasComposite = false;
   if (schema !== null) {
@@ -1244,6 +1282,17 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
       state.dv.setUint32(state.pos, values.length, true);
       state.pos += 4;
       for (const value of values) writeObjectPayload(value!, schema.keys, schema.types);
+    }
+  } else if (schema !== null) {
+    const shape = getCachedShape(schema.keys, schema.types);
+    compositeShapeB = compositeShapeA;
+    compositeShapeA = shape;
+    if (!tryCompositeManyFrame(shape, values)) {
+      state.pos = 0;
+      ensure(2);
+      state.buf[state.pos++] = 0;
+      state.buf[state.pos++] = 0xfe;
+      writeArray(values);
     }
   } else {
     // Keep the many-frame API distinct from an empty-schema primitive frame,

@@ -89,7 +89,7 @@ const HTML_PAGE = `<!doctype html>
         const decRes = await fetch('/api/decode', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ base64: enc.base64, schemaFields }),
+          body: JSON.stringify({ base64: enc.base64, schemaFields, collection: enc.collection }),
         });
         const dec = await decRes.json();
         if (!decRes.ok) throw new Error(dec.error || 'Decode failed');
@@ -177,6 +177,7 @@ const server = createServer(async (req, res) => {
       sendJson(res, 200, {
         byteLength: bytes.byteLength,
         jsonBytes,
+        collection: Array.isArray(data),
         hex: formatHex(bytes),
         base64: Buffer.from(bytes).toString('base64'),
       });
@@ -190,7 +191,7 @@ const server = createServer(async (req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/decode') {
     try {
       const body = await readJsonBody(req);
-      const { base64, schemaFields = [], schemaVersion = 1 } = body;
+      const { base64, schemaFields = [], schemaVersion = 1, collection = false } = body;
       if (typeof base64 !== 'string' || base64.length === 0) {
         sendJson(res, 400, { error: 'Expected non-empty base64 string' });
         return;
@@ -199,8 +200,7 @@ const server = createServer(async (req, res) => {
       const schema = Array.isArray(schemaFields) && schemaFields.length > 0
         ? defineSchema(schemaFields, schemaVersion)
         : undefined;
-      const bodyMode = bytes[6];
-      const data = bodyMode === 1 || bodyMode === 2 || bodyMode === 3
+      const data = collection === true
         ? decodeMany(bytes, schema ? { schema } : {})
         : decode(bytes, schema ? { schema } : {});
       sendJson(res, 200, { data });
