@@ -6,7 +6,7 @@ export const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: tr
 
 /** Writes a varuint byte length followed by UTF-8 bytes directly into the writer buffer. */
 export function writeUtf8String(value: string, writer: Writer): void {
-  writer.utf8String(value);
+  writer.writeUtf8(value);
 }
 
 /** Reads a varuint byte length followed by UTF-8 bytes. */

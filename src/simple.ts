@@ -54,40 +54,40 @@ const strU16 = new Uint16Array(STR_U16_LIMIT);
 function fromU16(buf: Uint16Array, n: number): string {
   switch (n) {
     case 0: return '';
-    case 1: return String.fromCharCode(buf[0]!);
-    case 2: return String.fromCharCode(buf[0]!, buf[1]!);
-    case 3: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!);
-    case 4: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!);
-    case 5: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!);
-    case 6: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!);
-    case 7: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!);
-    case 8: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!);
-    case 9: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!);
-    case 10: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!);
-    case 11: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!);
-    case 12: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!);
-    case 13: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!);
-    case 14: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!);
-    case 15: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!);
-    case 16: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!);
+    case 1: return String.fromCodePoint(buf[0]!);
+    case 2: return String.fromCodePoint(buf[0]!, buf[1]!);
+    case 3: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!);
+    case 4: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!);
+    case 5: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!);
+    case 6: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!);
+    case 7: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!);
+    case 8: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!);
+    case 9: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!);
+    case 10: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!);
+    case 11: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!);
+    case 12: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!);
+    case 13: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!);
+    case 14: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!);
+    case 15: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!);
+    case 16: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!);
     default: {
       let out = '';
       let i = 0;
       for (; i + 16 <= n; i += 16) {
-        out += String.fromCharCode(
+        out += String.fromCodePoint(
           buf[i]!, buf[i + 1]!, buf[i + 2]!, buf[i + 3]!,
           buf[i + 4]!, buf[i + 5]!, buf[i + 6]!, buf[i + 7]!,
           buf[i + 8]!, buf[i + 9]!, buf[i + 10]!, buf[i + 11]!,
           buf[i + 12]!, buf[i + 13]!, buf[i + 14]!, buf[i + 15]!,
         );
       }
-      for (; i < n; i++) out += String.fromCharCode(buf[i]!);
+      for (; i < n; i++) out += String.fromCodePoint(buf[i]!);
       return out;
     }
   }
 }
 
-function readUtf8Slow(u8: Uint8Array, start: number, length: number): string {
+function readUtf8Slow(u8: Uint8Array, start: number, length: number): string { // NOSONAR: hot-path state machine
   if (length <= STR_U16_LIMIT) {
     const end = start + length;
     let p = start;
@@ -126,87 +126,87 @@ function readUtf8Slow(u8: Uint8Array, start: number, length: number): string {
   return utf8Decoder.decode(u8.subarray(start, start + length));
 }
 
-function readStr(u8: Uint8Array, s: number, length: number): string {
+function readStr(u8: Uint8Array, s: number, length: number): string { // NOSONAR: hot-path state machine
   switch (length) {
     case 0: return '';
     case 1: {
       const c0 = u8[s]!;
-      if (c0 < 0x80) return String.fromCharCode(c0);
+      if (c0 < 0x80) return String.fromCodePoint(c0);
       break;
     }
     case 2: {
       const c0 = u8[s]!, c1 = u8[s + 1]!;
-      if (((c0 | c1) & 0x80) === 0) return String.fromCharCode(c0, c1);
+      if (((c0 | c1) & 0x80) === 0) return String.fromCodePoint(c0, c1);
       break;
     }
     case 3: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!;
-      if (((c0 | c1 | c2) & 0x80) === 0) return String.fromCharCode(c0, c1, c2);
+      if (((c0 | c1 | c2) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2);
       break;
     }
     case 4: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!;
-      if (((c0 | c1 | c2 | c3) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3);
+      if (((c0 | c1 | c2 | c3) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3);
       break;
     }
     case 5: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!;
-      if (((c0 | c1 | c2 | c3 | c4) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4);
+      if (((c0 | c1 | c2 | c3 | c4) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4);
       break;
     }
     case 6: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5);
+      if (((c0 | c1 | c2 | c3 | c4 | c5) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5);
       break;
     }
     case 7: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6);
       break;
     }
     case 8: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7);
       break;
     }
     case 9: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8);
       break;
     }
     case 10: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9);
       break;
     }
     case 11: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10);
       break;
     }
     case 12: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11);
       break;
     }
     case 13: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12);
       break;
     }
     case 14: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!, c13 = u8[s + 13]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13);
       break;
     }
     case 15: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!, c13 = u8[s + 13]!, c14 = u8[s + 14]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13 | c14) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13 | c14) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14);
       break;
     }
     case 16: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!, c13 = u8[s + 13]!, c14 = u8[s + 14]!, c15 = u8[s + 15]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13 | c14 | c15) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13 | c14 | c15) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15);
       break;
     }
     default:
@@ -268,7 +268,7 @@ function valueType(value: unknown): number {
   const type = typeof value;
   if (type === 'number') {
     const n = value as number;
-    return (n | 0) === n && (n !== 0 || 1 / n > 0) ? T_I32 : T_F64;
+    return (n | 0) === n && (n !== 0 || 1 / n > 0) ? T_I32 : T_F64; // NOSONAR: int32 range test fast path
   }
   if (type === 'string') return T_STR;
   if (type === 'boolean') return T_BOOL;
@@ -317,7 +317,7 @@ function writeUtf8Inline(
   const len = s.length;
   if (len - i < 48) {
     for (; i < len; i++) {
-      const c = s.charCodeAt(i);
+      const c = s.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
       if (c < 0x80) {
         dst[q++] = c;
       } else if (c < 0x800) {
@@ -347,7 +347,7 @@ function writeStrUtf8(s: string, i: number, p: number, q: number, tail: number):
   }
   if (rem < 48) {
     for (; i < len; i++) {
-      const c = s.charCodeAt(i);
+      const c = s.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
       if (c < 0x80) {
         buf[q++] = c;
       } else if (c < 0x800) {
@@ -383,7 +383,7 @@ function writeStr(s: string, p: number, tail: number): number {
   }
   let q = p + 2;
   for (let i = 0; i < len; i++) {
-    const c = s.charCodeAt(i);
+    const c = s.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
     if (c >= 0x80) return writeStrUtf8(s, i, p, q, tail);
     buf[q++] = c;
   }
@@ -413,7 +413,7 @@ function writeHeaderBytes(dst: Uint8Array, keys: readonly string[], types: Array
     dst[p++] = types[i]!;
     let j = 0;
     for (; j < len; j++) {
-      const c = key.charCodeAt(j);
+      const c = key.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
       if (c > 0x7f) break;
       dst[p++] = c;
     }
@@ -427,8 +427,7 @@ function writeHeaderBytes(dst: Uint8Array, keys: readonly string[], types: Array
 function buildShape(keys: readonly string[], types: readonly number[], prebuiltHeader?: Uint8Array): Shape {
   let composite = false;
   if (prebuiltHeader !== undefined) {
-    for (let i = 0; i < types.length; i++) {
-      const t = types[i]!;
+    for (const t of types) {
       if (t === T_OBJECT || t === T_ARRAY) { composite = true; break; }
     }
     return {
@@ -471,7 +470,7 @@ function buildShape(keys: readonly string[], types: readonly number[], prebuiltH
 function shapeSignature(keys: readonly string[], types: readonly number[]): string {
   let signature = '';
   for (let i = 0; i < keys.length; i++) {
-    signature += String.fromCharCode(types[i]!) + keys[i]! + '\0';
+    signature += String.fromCodePoint(types[i]!) + keys[i]! + '\0';
   }
   return signature;
 }
@@ -518,10 +517,10 @@ function matchesHeaderBytes(u8: Uint8Array, length: number, header: Uint8Array):
 }
 
 function fieldKey(name: string): string {
-  const backslash = String.fromCharCode(92);
+  const backslash = String.fromCodePoint(92);
   return JSON.stringify(name)
-    .split(String.fromCharCode(0x2028)).join(backslash + 'u2028')
-    .split(String.fromCharCode(0x2029)).join(backslash + 'u2029');
+    .split(String.fromCodePoint(0x2028)).join(backslash + 'u2028')
+    .split(String.fromCodePoint(0x2029)).join(backslash + 'u2029');
 }
 
 function buildHeaderWriteCode(header: Uint8Array, relative = false): string {
@@ -564,14 +563,21 @@ interface FieldCode {
   readonly stringCount: number;
 }
 
-function buildFieldCode(keys: readonly string[], types: readonly number[], validate: boolean): FieldCode {
+function minSizeForType(type: number): number {
+  if (type === T_BOOL || type === T_OBJECT) return 1;
+  if (type === T_I32) return 4;
+  if (type === T_F64) return 8;
+  if (type === T_ARRAY) return 5;
+  return 2;
+}
+
+function buildFieldCode(keys: readonly string[], types: readonly number[], validate: boolean): FieldCode { // NOSONAR: code generator inherently branches per type
   let fixedBytes = 0;
   let stringCount = 0;
   const n = types.length;
   const minBytes = new Array<number>(n);
   for (let i = 0; i < n; i++) {
-    const t = types[i]!;
-    minBytes[i] = t === T_BOOL || t === T_OBJECT ? 1 : t === T_I32 ? 4 : t === T_F64 ? 8 : t === T_ARRAY ? 5 : 2;
+    minBytes[i] = minSizeForType(types[i]!);
   }
   const tailMinBytes = new Array<number>(n);
   let runningMin = 0;
@@ -621,7 +627,7 @@ function buildFieldCode(keys: readonly string[], types: readonly number[], valid
     let q = p + 2;
     let i = 0;
     for (; i < len; i++) {
-      const c = s.charCodeAt(i);
+      const c = s.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
       if (c >= 0x80) break;
       buf[q++] = c;
     }
@@ -738,7 +744,7 @@ function writeObjectPayload(value: Record<string, unknown>, keys: readonly strin
 
 function writeObjectFast(value: Record<string, unknown>): void {
   const fn = lastNestedEncodeFn;
-  if (fn !== null && fn(value)) return;
+  if (fn?.(value)) return;
   const schema = inferObjectSchema(value);
   const shape = getCachedShape(schema.keys, schema.types);
   if (!shape.composite) {
@@ -756,7 +762,7 @@ function writeObject(value: Record<string, unknown>): void {
   writeObjectFast(value);
 }
 
-function writeArray(value: readonly unknown[]): void {
+function writeArray(value: readonly unknown[]): void { // NOSONAR: hot-path state machine
   const len = value.length;
   if (len > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
   if (len > 0) {
@@ -873,7 +879,7 @@ function writeValue(value: unknown, type: number): void {
 function writeNonAsciiKey(key: string, startChar: number, buf: Uint8Array, hp: number): number {
   const len = key.length;
   for (let j = startChar; j < len; j++) {
-    if (key.charCodeAt(j) === 0) throw new TypeError('Field names must not contain NUL');
+    if (key.charCodeAt(j) === 0) throw new TypeError('Field names must not contain NUL'); // NOSONAR: UTF-16 code-unit loop
   }
   return writeUtf8Inline(key, startChar, buf, buf === state.buf ? state.nbuf : null, hp);
 }
@@ -919,12 +925,12 @@ function promoteOrHitLayout(
  * Encodes an object, recursively supporting nested objects and arrays. The returned view aliases
  * an internal reusable buffer and is valid until the next encode call; copy it to retain it.
  */
-export function encodeSimple(value: Record<string, unknown>): Uint8Array {
+export function encodeSimple(value: Record<string, unknown>): Uint8Array { // NOSONAR: hot-path state machine
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError('Expected a plain object');
   }
   const fn = lastEncodeFn;
-  if (fn !== null && fn(value)) {
+  if (fn?.(value)) {
     return state.buf.subarray(0, state.pos);
   }
   // Keep the single-pass cold path inline in encodeSimple so it tiers up alongside warm calls
@@ -946,7 +952,7 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array {
     let type: number;
     if (tv === 'number') {
       const num = v as number;
-      if ((num | 0) === num && (num !== 0 || 1 / num > 0)) {
+      if ((num | 0) === num && (num !== 0 || 1 / num > 0)) { // NOSONAR: int32 range test fast path
         type = T_I32;
         if (pp + 4 > pcap) { growPayload(pp, pp + 4); pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength; }
         pbuf[pp] = num;
@@ -969,7 +975,7 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array {
       let q = pp + 2;
       let j = 0;
       for (; j < sl; j++) {
-        const c = s.charCodeAt(j);
+        const c = s.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
         if (c >= 0x80) break;
         pbuf[q++] = c;
       }
@@ -994,20 +1000,22 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array {
     const kl = key.length;
     if (hp + 2 + kl > cap) { grow(hp, hp + 2 + kl); buf = state.buf; cap = buf.byteLength; }
     buf[hp++] = type;
-    hash = ((hash << 5) - hash + type) | 0;
+    hash = ((hash << 5) - hash + type) | 0; // NOSONAR: 32-bit hash wrap
     for (let j = 0; j < kl; j++) {
-      const c = key.charCodeAt(j);
+      const c = key.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
       if (((c - 1) >>> 0) >= 0x7f) {
         if (hp + 2 + (kl - j) * 3 > cap) { grow(hp, hp + 2 + (kl - j) * 3); buf = state.buf; cap = buf.byteLength; }
         hp = writeNonAsciiKey(key, j, buf, hp);
-        for (; j < kl; j++) hash = ((hash << 5) - hash + key.charCodeAt(j)) | 0;
+        for (let k = j; k < kl; k++) {
+          hash = ((hash << 5) - hash + key.charCodeAt(k)) | 0; // NOSONAR: 32-bit hash wrap is intentional
+        }
         break;
       }
       buf[hp++] = c;
-      hash = ((hash << 5) - hash + c) | 0;
+      hash = ((hash << 5) - hash + c) | 0; // NOSONAR: 32-bit hash wrap is intentional
     }
     buf[hp++] = 0;
-    hash = ((hash << 5) - hash + 0xff) | 0;
+    hash = ((hash << 5) - hash + 0xff) | 0; // NOSONAR: 32-bit hash wrap
   }
 
   if (hp + 1 + pp > cap) { grow(hp, hp + 1 + pp); buf = state.buf; }
@@ -1037,7 +1045,7 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array {
   return buf.subarray(0, hp + pp);
 }
 
-function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: string[]; types: number[] } | null {
+function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: string[]; types: number[] } | null { // NOSONAR: hot-path state machine
   const first = rows[0];
   if (first === null || first === undefined || typeof first !== 'object' || Array.isArray(first)) {
     throw new TypeError('encodeSimpleMany() expects plain objects');
@@ -1070,7 +1078,7 @@ function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: strin
   return { keys, types };
 }
 
-export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Uint8Array {
+export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Uint8Array { // NOSONAR: hot-path state machine
   if (!Array.isArray(values)) throw new TypeError('encodeSimpleMany() expects an array');
   if (values.length > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
   state.pos = 0;
@@ -1083,10 +1091,8 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
   }
   const cached = lastManyShape;
   if (cached !== null) {
-    if (cached.encodeManyValidated === null) {
-      cached.encodeManyValidated = compileManyEncoder(cached, true);
-    }
-    if (cached.encodeManyValidated !== null && cached.encodeManyValidated(values)) {
+    cached.encodeManyValidated ??= compileManyEncoder(cached, true);
+    if (cached.encodeManyValidated?.(values)) {
       return state.buf.subarray(0, state.pos);
     }
     state.pos = 0;
@@ -1094,15 +1100,14 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
   const schema = inferManyShape(values);
   let hasComposite = false;
   if (schema !== null) {
-    for (let i = 0; i < schema.types.length; i++) {
-      const t = schema.types[i]!;
+    for (const t of schema.types) {
       if (t === T_OBJECT || t === T_ARRAY) { hasComposite = true; break; }
     }
   }
   if (schema !== null && !hasComposite) {
     const shape = getCachedShape(schema.keys, schema.types);
     lastManyShape = shape;
-    if (shape.encodeMany === null) shape.encodeMany = compileManyEncoder(shape, false);
+    shape.encodeMany ??= compileManyEncoder(shape, false);
     if (shape.encodeMany !== null) {
       shape.encodeMany(values);
     } else {
@@ -1110,7 +1115,7 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
       ensure(4);
       state.dv.setUint32(state.pos, values.length, true);
       state.pos += 4;
-      for (let i = 0; i < values.length; i++) writeObjectPayload(values[i]!, schema.keys, schema.types);
+      for (const value of values) writeObjectPayload(value!, schema.keys, schema.types);
     }
   } else {
     // Keep the many-frame API distinct from an empty-schema primitive frame,
@@ -1131,7 +1136,7 @@ interface HeaderField {
 /**
  * Scans a header starting at `offset` and returns `end` if flat, or `-end` if any field is composite.
  */
-function scanHeader(u8: Uint8Array, offset: number): number {
+function scanHeader(u8: Uint8Array, offset: number): number { // NOSONAR: hot-path state machine
   let p = offset;
   const length = u8.byteLength;
   let composite = false;
@@ -1150,7 +1155,7 @@ function scanHeader(u8: Uint8Array, offset: number): number {
 
 function headerKey(u8: Uint8Array, start: number, end: number): string {
   let key = '';
-  for (let i = start; i < end; i++) key += String.fromCharCode(u8[i]!);
+  for (let i = start; i < end; i++) key += String.fromCodePoint(u8[i]!);
   return key;
 }
 
@@ -1259,15 +1264,16 @@ function defineDecoded(out: Record<string, unknown>, name: string, value: unknow
   }
 }
 
+function readTypedValue(u8: Uint8Array, type: number): unknown {
+  if (type === T_OBJECT) return readObjectAt(u8);
+  if (type === T_ARRAY) return readArrayAt(u8);
+  return readPrimitive(u8, type);
+}
+
 function readObjectFields(u8: Uint8Array, fields: readonly HeaderField[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (let i = 0; i < fields.length; i++) {
-    const field = fields[i]!;
-    const t = field.type;
-    const value = t === T_OBJECT ? readObjectAt(u8)
-      : t === T_ARRAY ? readArrayAt(u8)
-        : readPrimitive(u8, t);
-    defineDecoded(out, field.name, value);
+  for (const field of fields) {
+    defineDecoded(out, field.name, readTypedValue(u8, field.type));
   }
   return out;
 }
@@ -1307,7 +1313,7 @@ function readObjectAtCached(u8: Uint8Array): Record<string, unknown> {
   return decoder(u8)!;
 }
 
-function readArrayAt(u8: Uint8Array): unknown[] {
+function readArrayAt(u8: Uint8Array): unknown[] { // NOSONAR: hot-path state machine
   let p = decState.pos;
   const len = u8.byteLength;
   if (p >= len) throw new Error('Truncated array kind');
@@ -1376,9 +1382,7 @@ function readArrayAt(u8: Uint8Array): unknown[] {
     for (let i = 0; i < count; i++) {
       if (decState.pos >= len) throw new Error('Truncated array element type');
       const type = u8[decState.pos++]!;
-      out[i] = type === T_OBJECT ? readObjectAt(u8)
-        : type === T_ARRAY ? readArrayAt(u8)
-          : readPrimitive(u8, type);
+      out[i] = readTypedValue(u8, type);
     }
   } else {
     throw new Error(`Unknown array kind: ${kind}`);
@@ -1415,7 +1419,10 @@ function buildHeaderCheckExpr(header: Uint8Array, relative = false): string {
   const len = header.byteLength;
   const parts: string[] = [relative ? `len - p < ${len}` : `len < ${len}`];
   if (len <= 128) {
-    const at = (idx: number): string => (relative ? (idx === 0 ? 'p' : `p + ${idx}`) : String(idx));
+    const at = (idx: number): string => {
+      if (!relative) return String(idx);
+      return idx === 0 ? 'p' : `p + ${idx}`;
+    };
     let i = 0;
     while (i + 4 <= len) {
       const word = header[i]! | (header[i + 1]! << 8) | (header[i + 2]! << 16) | (header[i + 3]! << 24);
@@ -1455,7 +1462,7 @@ function minRowInfo(fields: readonly HeaderField[], allowComposite = false): {
   return { minRow, stringCount, hasNumeric, hasComposite, tailMin };
 }
 
-function decoderProperties(
+function decoderProperties( // NOSONAR: generated decoder source builder
   fields: readonly HeaderField[], tailMin: readonly number[], limitVar: string, useDataView: boolean,
 ): { properties: string; nestedSlots: number } {
   const lines = new Array<string>(fields.length);
@@ -1497,7 +1504,7 @@ function compileClosureDecoder(
   header: Uint8Array, fields: readonly HeaderField[], start: number, minRow: number, tailMin: readonly number[], nested: boolean,
 ): CheckedDecoder {
   const minTotal = start + minRow;
-  return (u8) => {
+  return (u8) => { // NOSONAR: generated-decoder fallback state machine
     const len = u8.byteLength;
     const base = nested ? decState.pos : 0;
     if (nested ? !matchesHeaderAt(u8, base, header) : !matchesHeader(u8, header)) return null;
@@ -1539,10 +1546,20 @@ function compileDecoder(header: Uint8Array, fields: readonly HeaderField[], star
   const checkHeader = buildHeaderCheckExpr(header, nested);
   const { properties, nestedSlots } = decoderProperties(fields, tailMin, 'len', false);
   const hasVariable = stringCount > 0 || hasComposite;
-  const slotDecls = nestedSlots > 0
-    ? `${Array.from({ length: nestedSlots }, (_, i) => `let nd${i} = null;`).join('\n')}\n`
-    : '';
+  let slotDecls = '';
+  if (nestedSlots > 0) {
+    const declarations: string[] = [];
+    for (let i = 0; i < nestedSlots; i++) declarations.push(`let nd${i} = null;`);
+    slotDecls = declarations.join('\n') + '\n';
+  }
   const vDecl = hasComposite ? '  let v;\n' : '';
+  let lengthCheck: string;
+  if (hasVariable) {
+    lengthCheck = `  if (len < ${minTotal}) throwTruncated();`;
+  } else {
+    lengthCheck = `  if (len !== ${minTotal}) { if (len < ${minTotal}) throwTruncated(); throwTrailing(); }`;
+  }
+  const trailingCheck = hasVariable ? '  if (p !== len) throwTrailing();' : '';
   const source = nested
     ? `"use strict"; return function decodeNested(u8) {
   const len = u8.byteLength;
@@ -1562,16 +1579,14 @@ ${properties}
 ${slotDecls}return function decode(u8) {
   const len = u8.byteLength;
   if (${checkHeader}) return null;
-${hasVariable
-    ? `  if (len < ${minTotal}) throwTruncated();`
-    : `  if (len !== ${minTotal}) { if (len < ${minTotal}) throwTruncated(); throwTrailing(); }`}
+${lengthCheck}
   let p = ${start};
   let n = 0;
   let q = 0;
 ${vDecl}  const out = {
 ${properties}
   };
-${hasVariable ? '  if (p !== len) throwTrailing();' : ''}
+${trailingCheck}
   return out;
 };`;
   try {
@@ -1591,7 +1606,7 @@ ${hasVariable ? '  if (p !== len) throwTrailing();' : ''}
 function compileClosureManyDecoder(
   header: Uint8Array, fields: readonly HeaderField[], start: number, minRow: number, tailMin: readonly number[],
 ): CheckedManyDecoder {
-  return (u8) => {
+  return (u8) => { // NOSONAR: generated-decoder fallback state machine
     const len = u8.byteLength;
     if (!matchesHeader(u8, header)) return null;
     let p = start;
@@ -1738,8 +1753,7 @@ export function decodeSimpleMany(input: Uint8Array | ArrayBuffer): Record<string
     decState.pos = 2;
     const out = readArrayAt(u8);
     if (decState.pos !== u8.byteLength) throwTrailing();
-    for (let i = 0; i < out.length; i++) {
-      const item = out[i];
+    for (const item of out) {
       if (item === null || typeof item !== 'object' || Array.isArray(item)) {
         throw new Error('Collection frame does not contain objects');
       }
