@@ -2,6 +2,10 @@ import { BinaryCodecError } from './errors.js';
 
 const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const f64ScratchBuf = new ArrayBuffer(8);
+const f64ScratchU8 = new Uint8Array(f64ScratchBuf);
+const f64ScratchF64 = new Float64Array(f64ScratchBuf);
+const f64ScratchDv = new DataView(f64ScratchBuf);
 
 export interface DecodeLimits {
   maxBytes: number;
@@ -21,6 +25,33 @@ export const defaultDecodeLimits: DecodeLimits = {
 
 
 const ASCII_CHARS = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i));
+
+function decodeUtf8Fallback(data: Uint8Array, offset: number, end: number, invalidMessage: string): string {
+  try { return utf8Decoder.decode(data.subarray(offset, end)); }
+  catch { throw new BinaryCodecError(invalidMessage); }
+}
+
+function decodeShortAscii(data: Uint8Array, offset: number, length: number): string | null {
+  switch (length) {
+    case 1: { const b0 = data[offset]!; return b0 < 0x80 ? ASCII_CHARS[b0]! : null; }
+    case 2: { const b0 = data[offset]!, b1 = data[offset + 1]!; return ((b0 | b1) & 0x80) === 0 ? String.fromCharCode(b0, b1) : null; }
+    case 3: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!; return ((b0 | b1 | b2) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2) : null; }
+    case 4: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!; return ((b0 | b1 | b2 | b3) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3) : null; }
+    case 5: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!; return ((b0 | b1 | b2 | b3 | b4) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4) : null; }
+    case 6: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!; return ((b0 | b1 | b2 | b3 | b4 | b5) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5) : null; }
+    case 7: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!, b6 = data[offset + 6]!; return ((b0 | b1 | b2 | b3 | b4 | b5 | b6) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5, b6) : null; }
+    case 8: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!, b6 = data[offset + 6]!, b7 = data[offset + 7]!; return ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7) : null; }
+    case 9: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!, b6 = data[offset + 6]!, b7 = data[offset + 7]!, b8 = data[offset + 8]!; return ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8) : null; }
+    case 10: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!, b6 = data[offset + 6]!, b7 = data[offset + 7]!, b8 = data[offset + 8]!, b9 = data[offset + 9]!; return ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9) : null; }
+    case 11: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!, b6 = data[offset + 6]!, b7 = data[offset + 7]!, b8 = data[offset + 8]!, b9 = data[offset + 9]!, b10 = data[offset + 10]!; return ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10) : null; }
+    case 12: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!, b6 = data[offset + 6]!, b7 = data[offset + 7]!, b8 = data[offset + 8]!, b9 = data[offset + 9]!, b10 = data[offset + 10]!, b11 = data[offset + 11]!; return ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11) : null; }
+    case 13: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!, b6 = data[offset + 6]!, b7 = data[offset + 7]!, b8 = data[offset + 8]!, b9 = data[offset + 9]!, b10 = data[offset + 10]!, b11 = data[offset + 11]!, b12 = data[offset + 12]!; return ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11 | b12) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12) : null; }
+    case 14: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!, b6 = data[offset + 6]!, b7 = data[offset + 7]!, b8 = data[offset + 8]!, b9 = data[offset + 9]!, b10 = data[offset + 10]!, b11 = data[offset + 11]!, b12 = data[offset + 12]!, b13 = data[offset + 13]!; return ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11 | b12 | b13) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13) : null; }
+    case 15: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!, b6 = data[offset + 6]!, b7 = data[offset + 7]!, b8 = data[offset + 8]!, b9 = data[offset + 9]!, b10 = data[offset + 10]!, b11 = data[offset + 11]!, b12 = data[offset + 12]!, b13 = data[offset + 13]!, b14 = data[offset + 14]!; return ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11 | b12 | b13 | b14) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14) : null; }
+    case 16: { const b0 = data[offset]!, b1 = data[offset + 1]!, b2 = data[offset + 2]!, b3 = data[offset + 3]!, b4 = data[offset + 4]!, b5 = data[offset + 5]!, b6 = data[offset + 6]!, b7 = data[offset + 7]!, b8 = data[offset + 8]!, b9 = data[offset + 9]!, b10 = data[offset + 10]!, b11 = data[offset + 11]!, b12 = data[offset + 12]!, b13 = data[offset + 13]!, b14 = data[offset + 14]!, b15 = data[offset + 15]!; return ((b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11 | b12 | b13 | b14 | b15) & 0x80) === 0 ? String.fromCharCode(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15) : null; }
+    default: return null;
+  }
+}
 
 interface KeyCacheEntry {
   bytes: Uint8Array;
@@ -91,14 +122,16 @@ export class Reader {
     const offset = this.offset;
     if (offset + 4 > this.endOffset) throw new BinaryCodecError('Truncated input');
     this.offset = offset + 4;
-    return this.getView().getUint32(offset, true);
+    const data = this.data;
+    return (data[offset]! | (data[offset + 1]! << 8) | (data[offset + 2]! << 16) | (data[offset + 3]! << 24)) >>> 0;
   }
 
   i32(): number {
     const offset = this.offset;
     if (offset + 4 > this.endOffset) throw new BinaryCodecError('Truncated input');
     this.offset = offset + 4;
-    return this.getView().getInt32(offset, true);
+    const data = this.data;
+    return data[offset]! | (data[offset + 1]! << 8) | (data[offset + 2]! << 16) | (data[offset + 3]! << 24);
   }
 
   f32(): number {
@@ -112,7 +145,19 @@ export class Reader {
     const offset = this.offset;
     if (offset + 8 > this.endOffset) throw new BinaryCodecError('Truncated input');
     this.offset = offset + 8;
-    return this.getView().getFloat64(offset, true);
+    if (this.view !== null || this.endOffset - this.startOffset >= 512) {
+      return this.getView().getFloat64(offset, true);
+    }
+    const data = this.data;
+    f64ScratchU8[0] = data[offset]!;
+    f64ScratchU8[1] = data[offset + 1]!;
+    f64ScratchU8[2] = data[offset + 2]!;
+    f64ScratchU8[3] = data[offset + 3]!;
+    f64ScratchU8[4] = data[offset + 4]!;
+    f64ScratchU8[5] = data[offset + 5]!;
+    f64ScratchU8[6] = data[offset + 6]!;
+    f64ScratchU8[7] = data[offset + 7]!;
+    return HOST_LITTLE_ENDIAN ? f64ScratchF64[0]! : f64ScratchDv.getFloat64(0, true);
   }
 
   /**
@@ -225,26 +270,21 @@ export class Reader {
     if (end > this.endOffset) throw new BinaryCodecError('Truncated input');
     const data = this.data;
     this.offset = end;
-    if (length === 1) {
-      const b = data[offset]!;
-      if (b < 0x80) return ASCII_CHARS[b]!;
-      try { return utf8Decoder.decode(data.subarray(offset, end)); }
-      catch { throw new BinaryCodecError(invalidMessage); }
+    if (length <= 16) {
+      const ascii = decodeShortAscii(data, offset, length);
+      if (ascii !== null) return ascii;
+      return decodeUtf8Fallback(data, offset, end, invalidMessage);
     }
     if (length <= 32) {
       let result = '';
       for (let i = offset; i < end; i++) {
         const byte = data[i]!;
-        if (byte >= 0x80) {
-          try { return utf8Decoder.decode(data.subarray(offset, end)); }
-          catch { throw new BinaryCodecError(invalidMessage); }
-        }
+        if (byte >= 0x80) return decodeUtf8Fallback(data, offset, end, invalidMessage);
         result += ASCII_CHARS[byte]!;
       }
       return result;
     }
-    try { return utf8Decoder.decode(data.subarray(offset, end)); }
-    catch { throw new BinaryCodecError(invalidMessage); }
+    return decodeUtf8Fallback(data, offset, end, invalidMessage);
   }
 
   /**
@@ -374,9 +414,17 @@ export class Reader {
       const zz = (b0 & 0x7f) | (b1 << 7);
       return (zz >>> 1) ^ -(zz & 1);
     }
-    let value = (b0 & 0x7f) + (b1 & 0x7f) * 0x80;
-    let multiplier = 0x4000;
-    for (let i = 2; i < 7; i++) {
+    if (offset >= end) throw new BinaryCodecError('Truncated input');
+    const b2 = data[offset++]!;
+    if (b2 < 0x80) {
+      if (b2 === 0) throw new BinaryCodecError('Non-canonical varint');
+      this.offset = offset;
+      const zz = (b0 & 0x7f) | ((b1 & 0x7f) << 7) | (b2 << 14);
+      return (zz >>> 1) ^ -(zz & 1);
+    }
+    let value = (b0 & 0x7f) + (b1 & 0x7f) * 0x80 + (b2 & 0x7f) * 0x4000;
+    let multiplier = 0x200000;
+    for (let i = 3; i < 7; i++) {
       if (offset >= end) throw new BinaryCodecError('Truncated input');
       const byte = data[offset++]!;
       const payload = byte & 0x7f;
