@@ -36,12 +36,13 @@ for (let i = 0; i < 2_000; i++) {
   decode(encode(small, { schema }));
 }
 if (JSON.stringify(decode(binarySmall)) !== jsonSmall) throw new Error('Single-object round trip mismatch');
-for (const [label, bytes] of [['tuples', binaryTuples], ['columns', binaryColumns]]) {
+for (const { label, bytes } of [{ label: 'tuples', bytes: binaryTuples }, { label: 'columns', bytes: binaryColumns }]) {
   if (JSON.stringify(decodeMany(bytes)) !== jsonUsers) throw new Error(`${label} round trip mismatch`);
 }
 
-const TARGET_MS = Number(process.env.BENCH_MS ?? 350);
-const ROUNDS = Number(process.env.BENCH_ROUNDS ?? 5);
+const ITERATIONS = Math.max(1, Number(process.env.BENCH_ITERATIONS ?? 1000));
+const ROUNDS = Math.max(1, Number(process.env.BENCH_ROUNDS ?? 5));
+const ITERATIONS_PER_ROUND = Math.max(1, Math.floor(ITERATIONS / ROUNDS));
 
 function measure(name, fn, unitsPerOp = 1) {
   // Warm up each specific benchmark.
@@ -49,16 +50,11 @@ function measure(name, fn, unitsPerOp = 1) {
   const samples = [];
   let operations = 0;
   for (let round = 0; round < ROUNDS; round++) {
-    let count = 0;
     const start = performance.now();
-    let elapsed = 0;
-    do {
-      fn();
-      count++;
-      elapsed = performance.now() - start;
-    } while (elapsed < TARGET_MS);
-    samples.push((count * unitsPerOp) / (elapsed / 1000));
-    operations += count;
+    for (let i = 0; i < ITERATIONS_PER_ROUND; i++) fn();
+    const elapsed = performance.now() - start;
+    samples.push((ITERATIONS_PER_ROUND * unitsPerOp) / (elapsed / 1000));
+    operations += ITERATIONS_PER_ROUND;
   }
   samples.sort((a, b) => a - b);
   const median = samples[Math.floor(samples.length / 2)];
@@ -68,13 +64,13 @@ function measure(name, fn, unitsPerOp = 1) {
 const tests = [
   measure('single / JSON.stringify', () => JSON.stringify(small)),
   measure('single / JSON.parse', () => JSON.parse(jsonSmall)),
-  measure('single / JSON stringify + parse', () => JSON.parse(JSON.stringify(small))),
+  measure('single / JSON stringify + parse', () => JSON.parse(JSON.stringify(small))), // NOSONAR benchmarked operation
   measure('single / binary encode', () => encode(small, { schema })),
   measure('single / binary decode', () => decode(binarySmall)),
   measure('single / binary encode + decode', () => decode(encode(small, { schema }))),
   measure('collection / JSON.stringify', () => JSON.stringify(users), users.length),
   measure('collection / JSON.parse', () => JSON.parse(jsonUsers), users.length),
-  measure('collection / JSON stringify + parse', () => JSON.parse(JSON.stringify(users)), users.length),
+  measure('collection / JSON stringify + parse', () => JSON.parse(JSON.stringify(users)), users.length), // NOSONAR benchmarked operation
   measure('collection / binary tuples encode', () => encodeMany(users, { schema, mode: 'tuples' }), users.length),
   measure('collection / binary tuples decode', () => decodeMany(binaryTuples), users.length),
   measure('collection / binary tuples round trip', () => decodeMany(encodeMany(users, { schema, mode: 'tuples' })), users.length),
@@ -88,7 +84,7 @@ const ratio = (a, b) => `${(a / b).toFixed(2)}x`;
 
 console.log('\nBinary Object Codec vs JSON');
 console.log(`Node ${process.version} | ${process.platform} ${process.arch}`);
-console.log(`Rows: ${users.length} | ${ROUNDS} rounds | ${TARGET_MS}ms minimum per round`);
+console.log(`Rows: ${users.length} | ${ROUNDS} rounds | ${ITERATIONS_PER_ROUND * ROUNDS} measured iterations per benchmark (${ITERATIONS_PER_ROUND} per round)`);
 console.log('\nEncoded size');
 console.table([
   { workload: 'single object', JSON: jsonSmallBytes, 'binary object': binarySmall.byteLength, 'binary / JSON': `${(binarySmall.byteLength / jsonSmallBytes * 100).toFixed(1)}%` },
@@ -106,9 +102,12 @@ console.table(tests.map(({ name, medianPerSec }) => ({
 const byName = Object.fromEntries(tests.map(x => [x.name, x.medianPerSec]));
 console.log('\nRelative throughput (binary / corresponding JSON operation)');
 for (const mode of ['tuples', 'columns']) {
-  console.log(`${mode} encode vs stringify: ${ratio(byName[`collection / binary ${mode} encode`], byName['collection / JSON.stringify'])}`);
-  console.log(`${mode} decode vs parse:       ${ratio(byName[`collection / binary ${mode} decode`], byName['collection / JSON.parse'])}`);
-  console.log(`${mode} round trip vs JSON:    ${ratio(byName[`collection / binary ${mode} round trip`], byName['collection / JSON stringify + parse'])}`);
+  const encodeOps = byName[`collection / binary ${mode} encode`];
+  const decodeOps = byName[`collection / binary ${mode} decode`];
+  const roundTripOps = byName[`collection / binary ${mode} round trip`];
+  console.log(`${mode} encode vs stringify: ${ratio(encodeOps, byName['collection / JSON.stringify'])}`);
+  console.log(`${mode} decode vs parse:       ${ratio(decodeOps, byName['collection / JSON.parse'])}`);
+  console.log(`${mode} round trip vs JSON:    ${ratio(roundTripOps, byName['collection / JSON stringify + parse'])}`);
 }
 console.log('\nNotes:');
 console.log('- Encode/decode timings are separate; round-trip timings include both operations.');
