@@ -391,11 +391,13 @@ describe('simple schema-header encoder', () => {
     };
 
     const measurePair = (binary: () => unknown, json: () => unknown, iterations: number): [number, number] => {
-      const warmup = Math.min(500, Math.max(10, iterations));
-      for (let i = 0; i < warmup; i++) {
+      // Time-based warmup gives generated encoders/decoders enough calls to tier up
+      // on fast and slow machines alike (a fixed small call count skews single-object rows).
+      const warmStart = performance.now();
+      do {
         sink = binary();
         sink = json();
-      }
+      } while (performance.now() - warmStart < 30);
       const binaryTimes: number[] = [];
       const jsonTimes: number[] = [];
       for (let round = 0; round < ROUNDS; round++) {
