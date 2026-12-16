@@ -48,165 +48,158 @@ const nodeBufferCtor: NodeBufferCtor | null = (() => {
 })();
 
 // Scratch UTF-16 buffer for strict pure-JS short UTF-8 decoding (no TextDecoder/subarray overhead).
-const STR_U16_LIMIT = 128;
-const strU16 = new Uint16Array(STR_U16_LIMIT);
+// Used for <= 32-byte strings, so at most 32 UTF-16 code units are produced.
+const strU16 = new Uint16Array(32);
+const fromCharCode = String.fromCharCode; // NOSONAR: validated ASCII/BMP code units; fromCodePoint is much slower here
 
-function fromU16(buf: Uint16Array, n: number): string {
-  switch (n) {
+function fromU16(buf: Uint16Array, n: number): string { // NOSONAR: unrolled hot path
+  switch (n) { // NOSONAR: unrolled dispatch is faster than table/loop here
     case 0: return '';
-    case 1: return String.fromCodePoint(buf[0]!);
-    case 2: return String.fromCodePoint(buf[0]!, buf[1]!);
-    case 3: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!);
-    case 4: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!);
-    case 5: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!);
-    case 6: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!);
-    case 7: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!);
-    case 8: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!);
-    case 9: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!);
-    case 10: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!);
-    case 11: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!);
-    case 12: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!);
-    case 13: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!);
-    case 14: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!);
-    case 15: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!);
-    case 16: return String.fromCodePoint(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!);
+    case 1: return fromCharCode(buf[0]!);
+    case 2: return fromCharCode(buf[0]!, buf[1]!);
+    case 3: return fromCharCode(buf[0]!, buf[1]!, buf[2]!);
+    case 4: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!);
+    case 5: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!);
+    case 6: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!);
+    case 7: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!);
+    case 8: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!);
+    case 9: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!);
+    case 10: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!);
+    case 11: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!);
+    case 12: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!);
+    case 13: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!);
+    case 14: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!);
+    case 15: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!);
+    case 16: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!);
+    case 17: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!);
+    case 18: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!);
+    case 19: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!);
+    case 20: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!);
+    case 21: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!);
+    case 22: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!);
+    case 23: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!, buf[22]!);
+    case 24: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!, buf[22]!, buf[23]!);
+    case 25: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!, buf[22]!, buf[23]!, buf[24]!);
+    case 26: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!, buf[22]!, buf[23]!, buf[24]!, buf[25]!);
+    case 27: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!, buf[22]!, buf[23]!, buf[24]!, buf[25]!, buf[26]!);
+    case 28: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!, buf[22]!, buf[23]!, buf[24]!, buf[25]!, buf[26]!, buf[27]!);
+    case 29: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!, buf[22]!, buf[23]!, buf[24]!, buf[25]!, buf[26]!, buf[27]!, buf[28]!);
+    case 30: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!, buf[22]!, buf[23]!, buf[24]!, buf[25]!, buf[26]!, buf[27]!, buf[28]!, buf[29]!);
+    case 31: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!, buf[22]!, buf[23]!, buf[24]!, buf[25]!, buf[26]!, buf[27]!, buf[28]!, buf[29]!, buf[30]!);
+    case 32: return fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!, buf[16]!, buf[17]!, buf[18]!, buf[19]!, buf[20]!, buf[21]!, buf[22]!, buf[23]!, buf[24]!, buf[25]!, buf[26]!, buf[27]!, buf[28]!, buf[29]!, buf[30]!, buf[31]!);
     default: {
       let out = '';
-      let i = 0;
-      for (; i + 16 <= n; i += 16) {
-        out += String.fromCodePoint(
-          buf[i]!, buf[i + 1]!, buf[i + 2]!, buf[i + 3]!,
-          buf[i + 4]!, buf[i + 5]!, buf[i + 6]!, buf[i + 7]!,
-          buf[i + 8]!, buf[i + 9]!, buf[i + 10]!, buf[i + 11]!,
-          buf[i + 12]!, buf[i + 13]!, buf[i + 14]!, buf[i + 15]!,
-        );
-      }
-      for (; i < n; i++) out += String.fromCodePoint(buf[i]!);
+      for (let i = 0; i < n; i++) out += fromCharCode(buf[i]!);
       return out;
     }
   }
 }
 
 function readUtf8Slow(u8: Uint8Array, start: number, length: number): string { // NOSONAR: hot-path state machine
-  if (length <= STR_U16_LIMIT) {
-    const end = start + length;
-    let p = start;
-    let out = 0;
-    while (p < end) {
-      const b0 = u8[p++]!;
-      if (b0 < 0x80) {
-        strU16[out++] = b0;
-      } else if (b0 < 0xe0) {
-        if (b0 < 0xc2 || p >= end) { p = -1; break; }
-        const b1 = u8[p++]!;
-        if ((b1 & 0xc0) !== 0x80) { p = -1; break; }
-        strU16[out++] = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
-      } else if (b0 < 0xf0) {
-        if (p + 1 >= end) { p = -1; break; }
-        const b1 = u8[p++]!;
-        const b2 = u8[p++]!;
-        if (
-          (b1 & 0xc0) !== 0x80 ||
-          (b2 & 0xc0) !== 0x80 ||
-          (b0 === 0xe0 && b1 < 0xa0) ||
-          (b0 === 0xed && b1 >= 0xa0)
-        ) {
-          p = -1;
-          break;
-        }
-        strU16[out++] = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
-      } else {
-        // 4-byte UTF-8 or invalid byte: delegate to fatal TextDecoder.
+  const end = start + length;
+  let p = start;
+  let out = 0;
+  while (p < end) {
+    const b0 = u8[p++]!;
+    if (b0 < 0x80) {
+      strU16[out++] = b0;
+    } else if (b0 < 0xe0) {
+      if (b0 < 0xc2 || p >= end) { p = -1; break; }
+      const b1 = u8[p++]!;
+      if ((b1 & 0xc0) !== 0x80) { p = -1; break; }
+      strU16[out++] = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+    } else if (b0 < 0xf0) {
+      if (p + 1 >= end) { p = -1; break; }
+      const b1 = u8[p++]!;
+      const b2 = u8[p++]!;
+      if (
+        (b1 & 0xc0) !== 0x80 ||
+        (b2 & 0xc0) !== 0x80 ||
+        (b0 === 0xe0 && b1 < 0xa0) ||
+        (b0 === 0xed && b1 >= 0xa0)
+      ) {
         p = -1;
         break;
       }
+      strU16[out++] = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+    } else if (b0 <= 0xf4 && p + 2 < end) {
+      const b1 = u8[p++]!;
+      const b2 = u8[p++]!;
+      const b3 = u8[p++]!;
+      if (
+        (b1 & 0xc0) !== 0x80 ||
+        (b2 & 0xc0) !== 0x80 ||
+        (b3 & 0xc0) !== 0x80 ||
+        (b0 === 0xf0 && b1 < 0x90) ||
+        (b0 === 0xf4 && b1 >= 0x90)
+      ) {
+        p = -1;
+        break;
+      }
+      const cp = (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)) - 0x10000;
+      strU16[out++] = 0xd800 | (cp >> 10);
+      strU16[out++] = 0xdc00 | (cp & 0x3ff);
+    } else {
+      p = -1;
+      break;
     }
-    if (p === end) return fromU16(strU16, out);
   }
+  if (p === end) return fromU16(strU16, out);
   return utf8Decoder.decode(u8.subarray(start, start + length));
 }
 
 function readStr(u8: Uint8Array, s: number, length: number): string { // NOSONAR: hot-path state machine
+  if (length === 0) return '';
+  if (length > 32) return utf8Decoder.decode(u8.subarray(s, s + length));
   switch (length) {
-    case 0: return '';
     case 1: {
       const c0 = u8[s]!;
-      if (c0 < 0x80) return String.fromCodePoint(c0);
+      if (c0 < 0x80) return fromCharCode(c0);
       break;
     }
     case 2: {
       const c0 = u8[s]!, c1 = u8[s + 1]!;
-      if (((c0 | c1) & 0x80) === 0) return String.fromCodePoint(c0, c1);
+      if (((c0 | c1) & 0x80) === 0) return fromCharCode(c0, c1);
       break;
     }
     case 3: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!;
-      if (((c0 | c1 | c2) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2);
+      if (((c0 | c1 | c2) & 0x80) === 0) return fromCharCode(c0, c1, c2);
       break;
     }
     case 4: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!;
-      if (((c0 | c1 | c2 | c3) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3);
+      if (((c0 | c1 | c2 | c3) & 0x80) === 0) return fromCharCode(c0, c1, c2, c3);
       break;
     }
     case 5: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!;
-      if (((c0 | c1 | c2 | c3 | c4) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4);
+      if (((c0 | c1 | c2 | c3 | c4) & 0x80) === 0) return fromCharCode(c0, c1, c2, c3, c4);
       break;
     }
     case 6: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5);
+      if (((c0 | c1 | c2 | c3 | c4 | c5) & 0x80) === 0) return fromCharCode(c0, c1, c2, c3, c4, c5);
       break;
     }
     case 7: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6) & 0x80) === 0) return fromCharCode(c0, c1, c2, c3, c4, c5, c6);
       break;
     }
     case 8: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7) & 0x80) === 0) return fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7);
       break;
     }
     case 9: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8) & 0x80) === 0) return fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8);
       break;
     }
     case 10: {
       const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9);
-      break;
-    }
-    case 11: {
-      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10);
-      break;
-    }
-    case 12: {
-      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11);
-      break;
-    }
-    case 13: {
-      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12);
-      break;
-    }
-    case 14: {
-      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!, c13 = u8[s + 13]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13);
-      break;
-    }
-    case 15: {
-      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!, c13 = u8[s + 13]!, c14 = u8[s + 14]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13 | c14) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14);
-      break;
-    }
-    case 16: {
-      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!, c13 = u8[s + 13]!, c14 = u8[s + 14]!, c15 = u8[s + 15]!;
-      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13 | c14 | c15) & 0x80) === 0) return String.fromCodePoint(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15);
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9) & 0x80) === 0) return fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9);
       break;
     }
     default:
@@ -310,6 +303,24 @@ function writeUtf8External(
   return q + utf8Encoder.encodeInto(slice, dst.subarray(q)).written;
 }
 
+const LONG_STRING_THRESHOLD = 48;
+
+/** Writes a long string via the native UTF-8 encoder into state.buf. */
+function writeStrLong(s: string, p: number, tail: number): number {
+  const len = s.length;
+  if (len > MAX_STRING_BYTES) throwStrLen();
+  const required = p + 2 + len * 3 + tail;
+  if (required > state.buf.byteLength) grow(p, required);
+  const buf = state.buf;
+  const q = p + 2;
+  const end = writeUtf8External(s, 0, buf, state.nbuf, q);
+  const written = end - q;
+  if (written > MAX_STRING_BYTES) throwStrLen();
+  buf[p] = written & 0xff;
+  buf[p + 1] = written >>> 8;
+  return end;
+}
+
 /** Encodes s[i..] into dst starting at q (caller guarantees q + (s.length - i) * 3 <= dst.byteLength). */
 function writeUtf8Inline(
   s: string, i: number, dst: Uint8Array, nbuf: NodeBufferView | null, q: number,
@@ -376,6 +387,7 @@ function writeStrUtf8(s: string, i: number, p: number, q: number, tail: number):
 function writeStr(s: string, p: number, tail: number): number {
   const len = s.length;
   if (len > MAX_STRING_BYTES) throwStrLen();
+  if (len >= LONG_STRING_THRESHOLD) return writeStrLong(s, p, tail);
   let buf = state.buf;
   if (p + 2 + len + tail > buf.byteLength) {
     grow(p, p + 2 + len + tail);
@@ -397,6 +409,19 @@ function writePayloadStrUtf8(s: string, i: number, pp: number, q: number): numbe
   if (q + rem * 3 > payloadBuf.byteLength) growPayload(q, q + rem * 3);
   const end = writeUtf8Inline(s, i, payloadBuf, payloadNbuf, q);
   const written = end - pp - 2;
+  if (written > MAX_STRING_BYTES) throwStrLen();
+  payloadBuf[pp] = written & 0xff;
+  payloadBuf[pp + 1] = written >>> 8;
+  return end;
+}
+
+function writePayloadStrLong(s: string, pp: number): number {
+  const len = s.length;
+  if (len > MAX_STRING_BYTES) throwStrLen();
+  if (pp + 2 + len * 3 > payloadBuf.byteLength) growPayload(pp, pp + 2 + len * 3);
+  const q = pp + 2;
+  const end = writeUtf8External(s, 0, payloadBuf, payloadNbuf, q);
+  const written = end - q;
   if (written > MAX_STRING_BYTES) throwStrLen();
   payloadBuf[pp] = written & 0xff;
   payloadBuf[pp + 1] = written >>> 8;
@@ -548,12 +573,10 @@ function buildHeaderWriteCode(header: Uint8Array, relative = false): string {
 function buildKeyCheckCode(keys: readonly string[], indent: string): string {
   const n = keys.length;
   if (n === 0) return `${indent}if (Object.keys(o).length !== 0) return false;`;
-  const guard = `${indent}if (o[${fieldKey(keys[0]!)}] === undefined) return false;`;
   if (n <= 16) {
-    const parts = [`actual.length !== ${n}`];
-    for (let i = 0; i < n; i++) parts.push(`actual[${i}] !== ${fieldKey(keys[i]!)}`);
-    return `${guard}\n${indent}const actual = Object.keys(o);\n${indent}if (${parts.join(' || ')}) return false;`;
+    return `${indent}const proto = o.__proto__;\n${indent}if (proto !== Object.prototype && proto !== undefined) return false;\n${indent}let ki = 0;\n${indent}for (const k in o) {\n${indent}  if (k !== keys[ki]) return false;\n${indent}  ki++;\n${indent}}\n${indent}if (ki !== ${n}) return false;`;
   }
+  const guard = `${indent}if (o[${fieldKey(keys[0]!)}] === undefined) return false;`;
   return `${guard}\n${indent}const actual = Object.keys(o);\n${indent}if (actual.length !== ${n}) return false;\n${indent}for (let ki = 0; ki < ${n}; ki++) if (actual[ki] !== keys[ki]) return false;`;
 }
 
@@ -623,21 +646,26 @@ function buildFieldCode(keys: readonly string[], types: readonly number[], valid
     const s = v;
     const len = s.length;
     if (len > 65535) ${validate ? 'return false' : 'throwStrLen()'};
-    if (p + 2 + len + ${tail} > buf.byteLength) { grow(p, p + 2 + len + ${tail}); buf = state.buf; dv = state.dv; }
-    let q = p + 2;
-    let i = 0;
-    for (; i < len; i++) {
-      const c = s.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
-      if (c >= 0x80) break;
-      buf[q++] = c;
-    }
-    if (i === len) {
-      buf[p] = len & 0xff;
-      buf[p + 1] = len >>> 8;
-      p = q;
-    } else {
-      p = writeStrUtf8(s, i, p, q, ${tail});
+    if (len >= ${LONG_STRING_THRESHOLD}) {
+      p = writeStrLong(s, p, ${tail});
       buf = state.buf; dv = state.dv;
+    } else {
+      if (p + 2 + len + ${tail} > buf.byteLength) { grow(p, p + 2 + len + ${tail}); buf = state.buf; dv = state.dv; }
+      let q = p + 2;
+      let i = 0;
+      for (; i < len; i++) {
+        const c = s.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
+        if (c >= 0x80) break;
+        buf[q++] = c;
+      }
+      if (i === len) {
+        buf[p] = len & 0xff;
+        buf[p + 1] = len >>> 8;
+        p = q;
+      } else {
+        p = writeStrUtf8(s, i, p, q, ${tail});
+        buf = state.buf; dv = state.dv;
+      }
     }
   }`;
       fields[i] = validate
@@ -669,8 +697,8 @@ ${fields}
   return true;
 };`;
   try {
-    return new Function('state', 'grow', 'writeStrUtf8', 'throwStrLen', 'header', 'keys', 'writeObjectFast', 'writeArray', source)( // NOSONAR: field names are escaped
-      state, grow, writeStrUtf8, throwStrLen, header, keys, writeObjectFast, writeArray,
+    return new Function('state', 'grow', 'writeStrUtf8', 'writeStrLong', 'throwStrLen', 'header', 'keys', 'writeObjectFast', 'writeArray', source)( // NOSONAR: field names are escaped
+      state, grow, writeStrUtf8, writeStrLong, throwStrLen, header, keys, writeObjectFast, writeArray,
     ) as GeneratedEncoder;
   } catch {
     return null;
@@ -706,8 +734,8 @@ ${fields}
   return true;
 };`;
   try {
-    return new Function('state', 'grow', 'writeStrUtf8', 'throwStrLen', 'header', 'keys', source)( // NOSONAR: field names are escaped
-      state, grow, writeStrUtf8, throwStrLen, header, keys,
+    return new Function('state', 'grow', 'writeStrUtf8', 'writeStrLong', 'throwStrLen', 'header', 'keys', source)( // NOSONAR: field names are escaped
+      state, grow, writeStrUtf8, writeStrLong, throwStrLen, header, keys,
     ) as GeneratedManyEncoder;
   } catch {
     return null;
@@ -971,21 +999,26 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array { // NO
       const s = v as string;
       const sl = s.length;
       if (sl > MAX_STRING_BYTES) throwStrLen();
-      if (pp + 2 + sl > pcap) { growPayload(pp, pp + 2 + sl); pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength; }
-      let q = pp + 2;
-      let j = 0;
-      for (; j < sl; j++) {
-        const c = s.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
-        if (c >= 0x80) break;
-        pbuf[q++] = c;
-      }
-      if (j === sl) {
-        pbuf[pp] = sl & 0xff;
-        pbuf[pp + 1] = sl >>> 8;
-        pp = q;
-      } else {
-        pp = writePayloadStrUtf8(s, j, pp, q);
+      if (sl >= LONG_STRING_THRESHOLD) {
+        pp = writePayloadStrLong(s, pp);
         pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength;
+      } else {
+        if (pp + 2 + sl > pcap) { growPayload(pp, pp + 2 + sl); pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength; }
+        let q = pp + 2;
+        let j = 0;
+        for (; j < sl; j++) {
+          const c = s.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
+          if (c >= 0x80) break;
+          pbuf[q++] = c;
+        }
+        if (j === sl) {
+          pbuf[pp] = sl & 0xff;
+          pbuf[pp + 1] = sl >>> 8;
+          pp = q;
+        } else {
+          pp = writePayloadStrUtf8(s, j, pp, q);
+          pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength;
+        }
       }
     } else if (tv === 'boolean') {
       type = T_BOOL;
@@ -1344,14 +1377,26 @@ function readArrayAt(u8: Uint8Array): unknown[] { // NOSONAR: hot-path state mac
     if (type === T_I32) {
       if (count * 4 > rem) throw new Error('Truncated int32');
       const out = new Array<number>(count);
-      for (let i = 0; i < count; i++, p += 4) out[i] = readI32At(u8, p);
+      if (count >= 64) {
+        const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+        for (let i = 0; i < count; i++) out[i] = dv.getInt32(p + i * 4, true);
+        p += count * 4;
+      } else {
+        for (let i = 0; i < count; i++, p += 4) out[i] = readI32At(u8, p);
+      }
       decState.pos = p;
       return out;
     }
     if (type === T_F64) {
       if (count * 8 > rem) throw new Error('Truncated float64');
       const out = new Array<number>(count);
-      for (let i = 0; i < count; i++, p += 8) out[i] = readF64At(u8, p);
+      if (count >= 64) {
+        const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+        for (let i = 0; i < count; i++) out[i] = dv.getFloat64(p + i * 8, true);
+        p += count * 8;
+      } else {
+        for (let i = 0; i < count; i++, p += 8) out[i] = readF64At(u8, p);
+      }
       decState.pos = p;
       return out;
     }
