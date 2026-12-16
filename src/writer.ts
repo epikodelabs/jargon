@@ -11,6 +11,12 @@ const DEFAULT_CAPACITY = 1024;
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 const MAX_U64 = (1n << 64n) - 1n;
 const HOST_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+const f32Scratch = new ArrayBuffer(4);
+const f32Value = new Float32Array(f32Scratch);
+const f32Bits = new Uint32Array(f32Scratch);
+const f64Scratch = new ArrayBuffer(8);
+const f64Value = new Float64Array(f64Scratch);
+const f64Bits = new Uint32Array(f64Scratch);
 const utf8Encoder = new TextEncoder();
 
 interface NodeBufferLike {
@@ -48,6 +54,7 @@ function assertSchemaVersion(version: number): void {
 
 export class Writer {
   private data: Uint8Array;
+  private words: Uint32Array;
   private view: DataView | null = null;
   private nodeBuf: NodeBufferLike | null = null;
   private payloadWriter: Writer | null = null;
@@ -61,15 +68,19 @@ export class Writer {
     if (!Number.isSafeInteger(max) || max < 0) throw new BinaryCodecError('Invalid maxBytes');
     if (initial > max) throw new BinaryCodecError('initialCapacity exceeds maxBytes');
     this.maxBytes = max;
-    this.data = new Uint8Array(initial);
+    const buffer = new ArrayBuffer(initial);
+    this.data = new Uint8Array(buffer);
+    this.words = new Uint32Array(buffer, 0, initial >>> 2);
   }
 
   private getView(): DataView {
-    return this.view ??= new DataView(this.data.buffer);
+    this.view ??= new DataView(this.data.buffer);
+    return this.view;
   }
 
   private getNodeBuf(): NodeBufferLike {
-    return this.nodeBuf ??= BufferCtor!.from(this.data.buffer);
+    this.nodeBuf ??= BufferCtor!.from(this.data.buffer);
+    return this.nodeBuf;
   }
 
   get length(): number { return this.offset; }
@@ -93,9 +104,11 @@ export class Writer {
       }
     }
 
-    const next = new Uint8Array(capacity);
+    const buffer = new ArrayBuffer(capacity);
+    const next = new Uint8Array(buffer);
     next.set(this.data.subarray(0, this.offset));
     this.data = next;
+    this.words = new Uint32Array(buffer, 0, capacity >>> 2);
     this.view = null;
     this.nodeBuf = null;
   }
@@ -130,7 +143,11 @@ export class Writer {
     if ((value >>> 0) !== value) throw new BinaryCodecError('u32 out of range');
     const offset = this.offset;
     if (offset + 4 > this.data.byteLength) this.reserve(4);
-    this.getView().setUint32(offset, value, true);
+    if (HOST_LITTLE_ENDIAN && (offset & 3) === 0) {
+      this.words[offset >>> 2] = value;
+    } else {
+      this.getView().setUint32(offset, value, true);
+    }
     this.offset = offset + 4;
   }
 
@@ -138,21 +155,37 @@ export class Writer {
     if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff) throw new BinaryCodecError('i32 out of range');
     const offset = this.offset;
     if (offset + 4 > this.data.byteLength) this.reserve(4);
-    this.getView().setInt32(offset, value, true);
+    if (HOST_LITTLE_ENDIAN && (offset & 3) === 0) {
+      this.words[offset >>> 2] = value;
+    } else {
+      this.getView().setInt32(offset, value, true);
+    }
     this.offset = offset + 4;
   }
 
   f32(value: number): void {
     const offset = this.offset;
     if (offset + 4 > this.data.byteLength) this.reserve(4);
-    this.getView().setFloat32(offset, value, true);
+    if (HOST_LITTLE_ENDIAN && (offset & 3) === 0) {
+      f32Value[0] = value;
+      this.words[offset >>> 2] = f32Bits[0]!;
+    } else {
+      this.getView().setFloat32(offset, value, true);
+    }
     this.offset = offset + 4;
   }
 
   f64(value: number): void {
     const offset = this.offset;
     if (offset + 8 > this.data.byteLength) this.reserve(8);
-    this.getView().setFloat64(offset, value, true);
+    if (HOST_LITTLE_ENDIAN && (offset & 3) === 0) {
+      f64Value[0] = value;
+      const word = offset >>> 2;
+      this.words[word] = f64Bits[0]!;
+      this.words[word + 1] = f64Bits[1]!;
+    } else {
+      this.getView().setFloat64(offset, value, true);
+    }
     this.offset = offset + 8;
   }
 
@@ -332,7 +365,7 @@ export class Writer {
       data[offset] = tag;
       let pos = offset + 2;
       for (let i = 0; i < len; i++) {
-        const code = value.charCodeAt(i);
+        const code = value.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
         if (code > 0x7f) {
           this.offset = pos;
           this.finishNonAscii(value, i, offset + 1, pos, 1);
@@ -392,7 +425,7 @@ export class Writer {
         let pos = offset + 1;
         let ascii = true;
         for (let j = 0; j < slen; j++) {
-          const c = s.charCodeAt(j);
+          const c = s.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
           if (c > 0x7f) { ascii = false; break; }
           data[pos++] = c;
         }
@@ -490,7 +523,7 @@ export class Writer {
    * scratch writer, eliminating `Object.keys()` and `Object.values()` arrays.
    * Returns a non-zero 32-bit key-layout fingerprint for repetition detection.
    */
-  private writePlainObjectBody(
+  private writePlainObjectBody( // NOSONAR: single-pass frame encoder
     countPos: number,
     startHp: number,
     value: Record<string, unknown>,
@@ -514,21 +547,21 @@ export class Writer {
     for (const key in value) {
       count++;
       const kl = key.length;
-      hash = ((hash << 5) - hash + kl) | 0;
+      hash = ((hash << 5) - hash + kl) | 0; // NOSONAR: 32-bit hash wrap
       if (kl < 48 && hp + 1 + kl <= cap) {
         let pos = hp + 1;
         let ascii = true;
         for (let j = 0; j < kl; j++) {
-          const c = key.charCodeAt(j);
+          const c = key.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
           if (c > 0x7f) { ascii = false; break; }
           data[pos++] = c;
-          hash = ((hash << 5) - hash + c) | 0;
+          hash = ((hash << 5) - hash + c) | 0; // NOSONAR: 32-bit hash wrap
         }
         if (ascii) {
           data[hp] = kl;
           hp = pos;
         } else {
-          for (let j = 0; j < kl; j++) hash = ((hash << 5) - hash + key.charCodeAt(j)) | 0;
+          for (let j = 0; j < kl; j++) hash = ((hash << 5) - hash + key.charCodeAt(j)) | 0; // NOSONAR: UTF-16 code-unit loop
           this.offset = hp;
           this.writeUtf8(key);
           hp = this.offset;
@@ -536,7 +569,7 @@ export class Writer {
           cap = data.byteLength;
         }
       } else {
-        for (let j = 0; j < kl; j++) hash = ((hash << 5) - hash + key.charCodeAt(j)) | 0;
+        for (let j = 0; j < kl; j++) hash = ((hash << 5) - hash + key.charCodeAt(j)) | 0; // NOSONAR: UTF-16 code-unit loop
         this.offset = hp;
         this.writeUtf8(key);
         hp = this.offset;
@@ -554,7 +587,7 @@ export class Writer {
           let pos = pp + 2;
           let ascii = true;
           for (let j = 0; j < sl; j++) {
-            const c = s.charCodeAt(j);
+            const c = s.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
             if (c > 0x7f) { ascii = false; break; }
             pdata[pos++] = c;
           }
@@ -571,7 +604,7 @@ export class Writer {
         pcap = pdata.byteLength;
       } else if (tv === 'number') {
         const n = v as number;
-        if ((n | 0) === n && (n !== 0 || 1 / n > 0)) {
+        if ((n | 0) === n && (n !== 0 || 1 / n > 0)) { // NOSONAR: int32 range test fast path
           const zz = ((n << 1) ^ (n >> 31)) >>> 0;
           if (zz < 0x80 && pp + 2 <= pcap) {
             pdata[pp] = 4; // Tag.Integer
@@ -731,7 +764,7 @@ export class Writer {
   }
 
   /** Writes a varuint byte length followed by UTF-8 bytes directly into the buffer. */
-  writeUtf8(value: string): void {
+  writeUtf8(value: string): void { // NOSONAR: UTF-8 scanner/encoder state machine
     const len = value.length;
     if (len === 0) {
       this.u8(0);
@@ -743,7 +776,7 @@ export class Writer {
       const data = this.data;
       let pos = offset + 1;
       for (let i = 0; i < len; i++) {
-        const code = value.charCodeAt(i);
+        const code = value.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
         if (code > 0x7f) {
           this.offset = pos;
           this.finishNonAscii(value, i, offset, pos, 1);
@@ -797,11 +830,11 @@ export class Writer {
     // This avoids the temporary Uint8Array returned by encode().
     let byteLength = 0;
     for (let i = 0; i < len; i++) {
-      const code = value.charCodeAt(i);
+      const code = value.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
       if (code <= 0x7f) byteLength++;
       else if (code <= 0x7ff) byteLength += 2;
       else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
-        const next = value.charCodeAt(i + 1);
+        const next = value.charCodeAt(i + 1); // NOSONAR: UTF-16 code-unit loop
         if (next >= 0xdc00 && next <= 0xdfff) {
           byteLength += 4;
           i++;
@@ -821,7 +854,7 @@ export class Writer {
   }
 
   /** Unsigned LEB128, restricted to JavaScript's exact integer range. */
-  varuint(value: number): void {
+  varuint(value: number): void { // NOSONAR: aligned LEB128 fast paths
     let offset = this.offset;
     if ((value >>> 0) === value) {
       if (value < 0x80) {
