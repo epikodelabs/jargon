@@ -1,0 +1,1593 @@
+// Simple schema-per-message format:
+//   header:  [type][utf8 name][0] ... [0]
+//   payload: values in header order
+// Type 0 terminates the field list, so every field type is non-zero.
+const T_BOOL = 1;
+const T_I32 = 2;
+const T_F64 = 3;
+const T_STR = 4;
+const T_OBJECT = 5;
+const T_ARRAY = 6;
+
+const MAX_STRING_BYTES = 0xffff;
+const MAX_CACHED_SHAPES = 256;
+const MAX_CACHED_DECODERS = 256;
+const MAX_CACHED_HEADERS = 256;
+const MAX_FIELDS = 4096;
+const MAX_COLLECTION_LENGTH = 1_000_000;
+
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+// Reusable 8-byte scratch for unaligned float64 decode without allocating a DataView per frame.
+const f64Buf = new ArrayBuffer(8);
+const f64Arr = new Float64Array(f64Buf);
+const f64U8 = new Uint8Array(f64Buf);
+const f64Dv = new DataView(f64Buf);
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+// Optional Node Buffer view sharing state.buf's ArrayBuffer for fast long UTF-8 writes.
+// state.buf itself always stays a plain Uint8Array so caller .slice() always copies.
+interface NodeBufferView extends Uint8Array {
+  utf8Write(str: string, offset?: number, length?: number): number;
+}
+interface NodeBufferCtor {
+  from(buffer: ArrayBufferLike, byteOffset?: number, byteLength?: number): NodeBufferView;
+}
+const nodeBufferCtor: NodeBufferCtor | null = (() => {
+  const raw = (globalThis as { Buffer?: unknown }).Buffer;
+  if (typeof raw !== 'function') return null;
+  const ctor = raw as Partial<NodeBufferCtor>;
+  if (typeof ctor.from !== 'function') return null;
+  try {
+    const probe = ctor.from(new ArrayBuffer(4));
+    return typeof probe.utf8Write === 'function' ? (ctor as NodeBufferCtor) : null;
+  } catch {
+    return null;
+  }
+})();
+
+// Scratch UTF-16 buffer for strict pure-JS short UTF-8 decoding (no TextDecoder/subarray overhead).
+const STR_U16_LIMIT = 128;
+const strU16 = new Uint16Array(STR_U16_LIMIT);
+
+function fromU16(buf: Uint16Array, n: number): string {
+  switch (n) {
+    case 0: return '';
+    case 1: return String.fromCharCode(buf[0]!);
+    case 2: return String.fromCharCode(buf[0]!, buf[1]!);
+    case 3: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!);
+    case 4: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!);
+    case 5: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!);
+    case 6: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!);
+    case 7: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!);
+    case 8: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!);
+    case 9: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!);
+    case 10: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!);
+    case 11: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!);
+    case 12: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!);
+    case 13: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!);
+    case 14: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!);
+    case 15: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!);
+    case 16: return String.fromCharCode(buf[0]!, buf[1]!, buf[2]!, buf[3]!, buf[4]!, buf[5]!, buf[6]!, buf[7]!, buf[8]!, buf[9]!, buf[10]!, buf[11]!, buf[12]!, buf[13]!, buf[14]!, buf[15]!);
+    default: {
+      let out = '';
+      let i = 0;
+      for (; i + 16 <= n; i += 16) {
+        out += String.fromCharCode(
+          buf[i]!, buf[i + 1]!, buf[i + 2]!, buf[i + 3]!,
+          buf[i + 4]!, buf[i + 5]!, buf[i + 6]!, buf[i + 7]!,
+          buf[i + 8]!, buf[i + 9]!, buf[i + 10]!, buf[i + 11]!,
+          buf[i + 12]!, buf[i + 13]!, buf[i + 14]!, buf[i + 15]!,
+        );
+      }
+      for (; i < n; i++) out += String.fromCharCode(buf[i]!);
+      return out;
+    }
+  }
+}
+
+function readUtf8Slow(u8: Uint8Array, start: number, length: number): string {
+  if (length <= STR_U16_LIMIT) {
+    const end = start + length;
+    let p = start;
+    let out = 0;
+    while (p < end) {
+      const b0 = u8[p++]!;
+      if (b0 < 0x80) {
+        strU16[out++] = b0;
+      } else if (b0 < 0xe0) {
+        if (b0 < 0xc2 || p >= end) { p = -1; break; }
+        const b1 = u8[p++]!;
+        if ((b1 & 0xc0) !== 0x80) { p = -1; break; }
+        strU16[out++] = ((b0 & 0x1f) << 6) | (b1 & 0x3f);
+      } else if (b0 < 0xf0) {
+        if (p + 1 >= end) { p = -1; break; }
+        const b1 = u8[p++]!;
+        const b2 = u8[p++]!;
+        if (
+          (b1 & 0xc0) !== 0x80 ||
+          (b2 & 0xc0) !== 0x80 ||
+          (b0 === 0xe0 && b1 < 0xa0) ||
+          (b0 === 0xed && b1 >= 0xa0)
+        ) {
+          p = -1;
+          break;
+        }
+        strU16[out++] = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+      } else {
+        // 4-byte UTF-8 or invalid byte: delegate to fatal TextDecoder.
+        p = -1;
+        break;
+      }
+    }
+    if (p === end) return fromU16(strU16, out);
+  }
+  return utf8Decoder.decode(u8.subarray(start, start + length));
+}
+
+function readStr(u8: Uint8Array, s: number, length: number): string {
+  switch (length) {
+    case 0: return '';
+    case 1: {
+      const c0 = u8[s]!;
+      if (c0 < 0x80) return String.fromCharCode(c0);
+      break;
+    }
+    case 2: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!;
+      if (((c0 | c1) & 0x80) === 0) return String.fromCharCode(c0, c1);
+      break;
+    }
+    case 3: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!;
+      if (((c0 | c1 | c2) & 0x80) === 0) return String.fromCharCode(c0, c1, c2);
+      break;
+    }
+    case 4: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!;
+      if (((c0 | c1 | c2 | c3) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3);
+      break;
+    }
+    case 5: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!;
+      if (((c0 | c1 | c2 | c3 | c4) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4);
+      break;
+    }
+    case 6: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5);
+      break;
+    }
+    case 7: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6);
+      break;
+    }
+    case 8: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7);
+      break;
+    }
+    case 9: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8);
+      break;
+    }
+    case 10: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9);
+      break;
+    }
+    case 11: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10);
+      break;
+    }
+    case 12: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11);
+      break;
+    }
+    case 13: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12);
+      break;
+    }
+    case 14: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!, c13 = u8[s + 13]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13);
+      break;
+    }
+    case 15: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!, c13 = u8[s + 13]!, c14 = u8[s + 14]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13 | c14) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14);
+      break;
+    }
+    case 16: {
+      const c0 = u8[s]!, c1 = u8[s + 1]!, c2 = u8[s + 2]!, c3 = u8[s + 3]!, c4 = u8[s + 4]!, c5 = u8[s + 5]!, c6 = u8[s + 6]!, c7 = u8[s + 7]!, c8 = u8[s + 8]!, c9 = u8[s + 9]!, c10 = u8[s + 10]!, c11 = u8[s + 11]!, c12 = u8[s + 12]!, c13 = u8[s + 13]!, c14 = u8[s + 14]!, c15 = u8[s + 15]!;
+      if (((c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 | c9 | c10 | c11 | c12 | c13 | c14 | c15) & 0x80) === 0) return String.fromCharCode(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15);
+      break;
+    }
+    default:
+      break;
+  }
+  return readUtf8Slow(u8, s, length);
+}
+
+interface EncodeState {
+  buf: Uint8Array;
+  dv: DataView;
+  nbuf: NodeBufferView | null;
+  pos: number;
+}
+
+// Sized for typical payloads so steady-state encoding never reallocates (grow() still handles larger ones).
+const initialBuffer = new Uint8Array(64 * 1024);
+const state: EncodeState = {
+  buf: initialBuffer,
+  dv: new DataView(initialBuffer.buffer),
+  nbuf: nodeBufferCtor !== null ? nodeBufferCtor.from(initialBuffer.buffer) : null,
+  pos: 0,
+};
+
+type GeneratedEncoder = (value: Record<string, unknown>) => boolean;
+type GeneratedManyEncoder = (rows: readonly Record<string, unknown>[]) => boolean;
+
+interface Shape {
+  readonly keys: readonly string[];
+  readonly types: readonly number[];
+  readonly header: Uint8Array;
+  readonly composite: boolean;
+  encode: GeneratedEncoder | null;
+  encodeMany: GeneratedManyEncoder | null;
+  encodeManyValidated: GeneratedManyEncoder | null;
+  uses: number;
+}
+
+const shapeCache = new Map<string, Shape>();
+let lastEncodeFn: GeneratedEncoder | null = null;
+let lastManyShape: Shape | null = null;
+let coldMissStreak = 0;
+
+function throwStrLen(): never {
+  throw new RangeError('String exceeds uint16 byte length');
+}
+
+function throwTruncated(): never {
+  throw new Error('Truncated payload');
+}
+
+function throwTrailing(): never {
+  throw new Error('Unexpected trailing bytes');
+}
+
+function valueType(value: unknown): number {
+  const type = typeof value;
+  if (type === 'number') {
+    const n = value as number;
+    return (n | 0) === n && (n !== 0 || 1 / n > 0) ? T_I32 : T_F64;
+  }
+  if (type === 'string') return T_STR;
+  if (type === 'boolean') return T_BOOL;
+  if (value !== null && type === 'object') return Array.isArray(value) ? T_ARRAY : T_OBJECT;
+  throw new TypeError(`Unsupported value type: ${type}`);
+}
+
+function grow(written: number, required: number): void {
+  let capacity = state.buf.byteLength * 2;
+  while (capacity < required) capacity *= 2;
+  const next = new Uint8Array(capacity);
+  next.set(state.buf.subarray(0, written));
+  state.buf = next;
+  state.dv = new DataView(next.buffer);
+  state.nbuf = nodeBufferCtor !== null ? nodeBufferCtor.from(next.buffer) : null;
+}
+
+// Separate scratch buffer for single-pass cold payload assembly (avoids valueScratch boxing/second pass).
+let payloadBuf = new Uint8Array(64 * 1024);
+let payloadDv = new DataView(payloadBuf.buffer);
+let payloadNbuf: NodeBufferView | null = nodeBufferCtor !== null ? nodeBufferCtor.from(payloadBuf.buffer) : null;
+
+function growPayload(written: number, required: number): void {
+  let capacity = payloadBuf.byteLength * 2;
+  while (capacity < required) capacity *= 2;
+  const next = new Uint8Array(capacity);
+  next.set(payloadBuf.subarray(0, written));
+  payloadBuf = next;
+  payloadDv = new DataView(next.buffer);
+  payloadNbuf = nodeBufferCtor !== null ? nodeBufferCtor.from(next.buffer) : null;
+}
+
+/** Encodes a string slice via Node Buffer.utf8Write (when available) or TextEncoder.encodeInto. */
+function writeUtf8External(
+  s: string, startChar: number, dst: Uint8Array, nbuf: NodeBufferView | null, q: number,
+): number {
+  const slice = startChar === 0 ? s : s.slice(startChar);
+  if (nbuf !== null) return q + nbuf.utf8Write(slice, q);
+  return q + utf8Encoder.encodeInto(slice, dst.subarray(q)).written;
+}
+
+/** Encodes s[i..] into dst starting at q (caller guarantees q + (s.length - i) * 3 <= dst.byteLength). */
+function writeUtf8Inline(
+  s: string, i: number, dst: Uint8Array, nbuf: NodeBufferView | null, q: number,
+): number {
+  const len = s.length;
+  if (len - i < 48) {
+    for (; i < len; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 0x80) {
+        dst[q++] = c;
+      } else if (c < 0x800) {
+        dst[q++] = 0xc0 | (c >> 6);
+        dst[q++] = 0x80 | (c & 0x3f);
+      } else if (c < 0xd800 || c > 0xdfff) {
+        dst[q++] = 0xe0 | (c >> 12);
+        dst[q++] = 0x80 | ((c >> 6) & 0x3f);
+        dst[q++] = 0x80 | (c & 0x3f);
+      } else {
+        return writeUtf8External(s, i, dst, nbuf, q);
+      }
+    }
+    return q;
+  }
+  return writeUtf8External(s, i, dst, nbuf, q);
+}
+
+/** Writes UTF-8 bytes after a non-ASCII code unit was seen at i into state.buf starting at q. */
+function writeStrUtf8(s: string, i: number, p: number, q: number, tail: number): number {
+  const len = s.length;
+  const rem = len - i;
+  let buf = state.buf;
+  if (q + rem * 3 + tail > buf.byteLength) {
+    grow(q, q + rem * 3 + tail);
+    buf = state.buf;
+  }
+  if (rem < 48) {
+    for (; i < len; i++) {
+      const c = s.charCodeAt(i);
+      if (c < 0x80) {
+        buf[q++] = c;
+      } else if (c < 0x800) {
+        buf[q++] = 0xc0 | (c >> 6);
+        buf[q++] = 0x80 | (c & 0x3f);
+      } else if (c < 0xd800 || c > 0xdfff) {
+        buf[q++] = 0xe0 | (c >> 12);
+        buf[q++] = 0x80 | ((c >> 6) & 0x3f);
+        buf[q++] = 0x80 | (c & 0x3f);
+      } else {
+        q = writeUtf8External(s, i, buf, state.nbuf, q);
+        break;
+      }
+    }
+  } else {
+    q = writeUtf8External(s, i, buf, state.nbuf, q);
+  }
+  const written = q - p - 2;
+  if (written > MAX_STRING_BYTES) throwStrLen();
+  buf[p] = written & 0xff;
+  buf[p + 1] = written >>> 8;
+  return q;
+}
+
+/** Shared length-prefixed string writer used by compiled encoders (keeps bytecode compact for fast JIT tier-up). */
+function writeStr(s: string, p: number, tail: number): number {
+  const len = s.length;
+  if (len > MAX_STRING_BYTES) throwStrLen();
+  let buf = state.buf;
+  if (p + 2 + len + tail > buf.byteLength) {
+    grow(p, p + 2 + len + tail);
+    buf = state.buf;
+  }
+  let q = p + 2;
+  for (let i = 0; i < len; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0x80) return writeStrUtf8(s, i, p, q, tail);
+    buf[q++] = c;
+  }
+  buf[p] = len & 0xff;
+  buf[p + 1] = len >>> 8;
+  return q;
+}
+
+function writePayloadStrUtf8(s: string, i: number, pp: number, q: number): number {
+  const rem = s.length - i;
+  if (q + rem * 3 > payloadBuf.byteLength) growPayload(q, q + rem * 3);
+  const end = writeUtf8Inline(s, i, payloadBuf, payloadNbuf, q);
+  const written = end - pp - 2;
+  if (written > MAX_STRING_BYTES) throwStrLen();
+  payloadBuf[pp] = written & 0xff;
+  payloadBuf[pp + 1] = written >>> 8;
+  return end;
+}
+
+let headerScratch = new Uint8Array(256);
+
+function writeHeaderBytes(dst: Uint8Array, keys: readonly string[], types: ArrayLike<number>, count: number): number {
+  let p = 0;
+  for (let i = 0; i < count; i++) {
+    const key = keys[i]!;
+    const len = key.length;
+    dst[p++] = types[i]!;
+    let j = 0;
+    for (; j < len; j++) {
+      const c = key.charCodeAt(j);
+      if (c > 0x7f) break;
+      dst[p++] = c;
+    }
+    if (j < len) p = writeUtf8Inline(key, j, dst, null, p);
+    dst[p++] = 0;
+  }
+  dst[p++] = 0;
+  return p;
+}
+
+function buildShape(keys: readonly string[], types: readonly number[], prebuiltHeader?: Uint8Array): Shape {
+  let composite = false;
+  if (prebuiltHeader !== undefined) {
+    for (let i = 0; i < types.length; i++) {
+      const t = types[i]!;
+      if (t === T_OBJECT || t === T_ARRAY) { composite = true; break; }
+    }
+    return {
+      keys: [...keys],
+      types: [...types],
+      header: prebuiltHeader,
+      composite,
+      encode: null,
+      encodeMany: null,
+      encodeManyValidated: null,
+      uses: 0,
+    };
+  }
+  let worst = 1;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (key.includes('\0')) throw new TypeError('Field names must not contain NUL');
+    worst += 2 + key.length * 3;
+    const t = types[i]!;
+    if (t === T_OBJECT || t === T_ARRAY) composite = true;
+  }
+  if (worst > headerScratch.byteLength) {
+    headerScratch = new Uint8Array(Math.max(worst, headerScratch.byteLength * 2));
+  }
+  const length = writeHeaderBytes(headerScratch, keys, types, keys.length);
+  return {
+    keys: [...keys],
+    types: [...types],
+    header: headerScratch.slice(0, length),
+    composite,
+    encode: null,
+    encodeMany: null,
+    encodeManyValidated: null,
+    uses: 0,
+  };
+}
+
+function shapeSignature(keys: readonly string[], types: readonly number[]): string {
+  let signature = '';
+  for (let i = 0; i < keys.length; i++) {
+    signature += String.fromCharCode(types[i]!) + keys[i]! + '\0';
+  }
+  return signature;
+}
+
+function getCachedShape(keys: readonly string[], types: readonly number[], prebuiltHeader?: Uint8Array): Shape {
+  const sig = shapeSignature(keys, types);
+  let shape = shapeCache.get(sig);
+  if (shape === undefined) {
+    shape = buildShape(keys, types, prebuiltHeader);
+    if (shapeCache.size >= MAX_CACHED_SHAPES) {
+      const oldest = shapeCache.keys().next().value;
+      if (oldest !== undefined) shapeCache.delete(oldest);
+    }
+    shapeCache.set(sig, shape);
+  }
+  return shape;
+}
+
+function touchShape(shape: Shape): void {
+  shape.uses++;
+  if (shape.uses === 2 && shape.encode === null && !shape.composite) {
+    shape.encode = compileEncoder(shape);
+  }
+  if (shape.encode !== null) {
+    lastEncodeFn = shape.encode;
+    coldMissStreak = 0;
+  }
+}
+
+// Fixed-size direct-mapped hash tables keep the cold path allocation-free.
+// Stored hashes always have bit 0 set so 0 unambiguously marks an empty slot.
+const COLD_MASK = 2047;
+const WARM_MASK = 511;
+const coldHashes = new Int32Array(COLD_MASK + 1);
+const warmHashes = new Int32Array(WARM_MASK + 1);
+const warmShapes: (Shape | null)[] = new Array<Shape | null>(WARM_MASK + 1).fill(null);
+
+function matchesHeaderBytes(u8: Uint8Array, length: number, header: Uint8Array): boolean {
+  if (header.byteLength !== length) return false;
+  for (let i = 0; i < length; i++) {
+    if (u8[i] !== header[i]) return false;
+  }
+  return true;
+}
+
+function fieldKey(name: string): string {
+  const backslash = String.fromCharCode(92);
+  return JSON.stringify(name)
+    .split(String.fromCharCode(0x2028)).join(backslash + 'u2028')
+    .split(String.fromCharCode(0x2029)).join(backslash + 'u2029');
+}
+
+function buildHeaderWriteCode(header: Uint8Array): string {
+  const len = header.byteLength;
+  if (len > 128) return '  buf.set(header, 0);';
+  const lines: string[] = [];
+  let i = 0;
+  while (i + 4 <= len) {
+    const word = (header[i]! | (header[i + 1]! << 8) | (header[i + 2]! << 16) | (header[i + 3]! << 24)) >>> 0;
+    lines.push(`  dv.setUint32(${i}, ${word}, true);`);
+    i += 4;
+  }
+  if (i + 2 <= len) {
+    const half = header[i]! | (header[i + 1]! << 8);
+    lines.push(`  dv.setUint16(${i}, ${half}, true);`);
+    i += 2;
+  }
+  if (i < len) {
+    lines.push(`  buf[${i}] = ${header[i]!};`);
+  }
+  return lines.join('\n');
+}
+
+function buildKeyCheckCode(keys: readonly string[], indent: string): string {
+  const n = keys.length;
+  if (n === 0) return `${indent}if (Object.keys(o).length !== 0) return false;`;
+  const guard = `${indent}if (o[${fieldKey(keys[0]!)}] === undefined) return false;`;
+  if (n <= 16) {
+    const parts = [`actual.length !== ${n}`];
+    for (let i = 0; i < n; i++) parts.push(`actual[${i}] !== ${fieldKey(keys[i]!)}`);
+    return `${guard}\n${indent}const actual = Object.keys(o);\n${indent}if (${parts.join(' || ')}) return false;`;
+  }
+  return `${guard}\n${indent}const actual = Object.keys(o);\n${indent}if (actual.length !== ${n}) return false;\n${indent}for (let ki = 0; ki < ${n}; ki++) if (actual[ki] !== keys[ki]) return false;`;
+}
+
+interface FieldCode {
+  readonly code: string;
+  readonly fixedBytes: number;
+  readonly stringCount: number;
+}
+
+function buildFieldCode(keys: readonly string[], types: readonly number[], validate: boolean): FieldCode {
+  let fixedBytes = 0;
+  let stringCount = 0;
+  const n = types.length;
+  const minBytes = new Array<number>(n);
+  for (let i = 0; i < n; i++) {
+    const t = types[i]!;
+    minBytes[i] = t === T_BOOL ? 1 : t === T_I32 ? 4 : t === T_F64 ? 8 : 2;
+  }
+  const tailMinBytes = new Array<number>(n);
+  let runningMin = 0;
+  for (let i = n - 1; i >= 0; i--) {
+    tailMinBytes[i] = runningMin;
+    runningMin += minBytes[i]!;
+  }
+  const fields: string[] = new Array<string>(n);
+  for (let i = 0; i < n; i++) {
+    const type = types[i]!;
+    const prop = `o[${fieldKey(keys[i]!)}]`;
+    if (type === T_BOOL) {
+      fixedBytes += 1;
+      fields[i] = validate
+        ? `  v = ${prop};\n  if (typeof v !== "boolean") return false;\n  buf[p++] = v ? 1 : 0;`
+        : `  buf[p++] = ${prop} ? 1 : 0;`;
+    } else if (type === T_I32) {
+      fixedBytes += 4;
+      fields[i] = validate
+        ? `  v = ${prop};\n  if (typeof v !== "number" || (v | 0) !== v || (v === 0 && 1 / v < 0)) return false;\n  dv.setInt32(p, v, true); p += 4;`
+        : `  dv.setInt32(p, ${prop}, true); p += 4;`;
+    } else if (type === T_F64) {
+      fixedBytes += 8;
+      fields[i] = validate
+        ? `  v = ${prop};\n  if (typeof v !== "number") return false;\n  dv.setFloat64(p, v, true); p += 8;`
+        : `  dv.setFloat64(p, ${prop}, true); p += 8;`;
+    } else {
+      stringCount++;
+      const tail = tailMinBytes[i]!;
+      const body = `  {
+    const s = v;
+    const len = s.length;
+    if (len > 65535) ${validate ? 'return false' : 'throwStrLen()'};
+    if (p + 2 + len + ${tail} > buf.byteLength) { grow(p, p + 2 + len + ${tail}); buf = state.buf; dv = state.dv; }
+    let q = p + 2;
+    let i = 0;
+    for (; i < len; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 0x80) break;
+      buf[q++] = c;
+    }
+    if (i === len) {
+      buf[p] = len & 0xff;
+      buf[p + 1] = len >>> 8;
+      p = q;
+    } else {
+      p = writeStrUtf8(s, i, p, q, ${tail});
+      buf = state.buf; dv = state.dv;
+    }
+  }`;
+      fields[i] = validate
+        ? `  v = ${prop};\n  if (typeof v !== "string") return false;\n${body}`
+        : `  v = ${prop};\n${body}`;
+    }
+  }
+  return { code: fields.join('\n'), fixedBytes, stringCount };
+}
+
+function compileEncoder(shape: Shape): GeneratedEncoder | null {
+  const { keys, types, header } = shape;
+  if (shape.composite) return null;
+  const { code: fields, fixedBytes, stringCount } = buildFieldCode(keys, types, true);
+  const minTotal = header.byteLength + fixedBytes + stringCount * 2;
+  const keyCheck = buildKeyCheckCode(keys, '  ');
+  const headerWrite = buildHeaderWriteCode(header);
+  const source = `"use strict"; return function encode(o) {
+${keyCheck}
+  let buf = state.buf;
+  let dv = state.dv;
+  if (${minTotal} > buf.byteLength) { grow(0, ${minTotal}); buf = state.buf; dv = state.dv; }
+${headerWrite}
+  let p = ${header.byteLength};
+  let v;
+${fields}
+  state.pos = p;
+  return true;
+};`;
+  try {
+    return new Function('state', 'grow', 'writeStrUtf8', 'throwStrLen', 'header', 'keys', source)( // NOSONAR: field names are escaped
+      state, grow, writeStrUtf8, throwStrLen, header, keys,
+    ) as GeneratedEncoder;
+  } catch {
+    return null;
+  }
+}
+
+function compileManyEncoder(shape: Shape, validate: boolean): GeneratedManyEncoder | null {
+  const { keys, types, header } = shape;
+  if (shape.composite) return null;
+  const { code: fields, fixedBytes, stringCount } = buildFieldCode(keys, types, validate);
+  const base = header.byteLength + 4;
+  const minRow = fixedBytes + stringCount * 2;
+  const headerWrite = buildHeaderWriteCode(header);
+  const rowGuard = validate
+    ? `    if (o === null || typeof o !== "object" || Array.isArray(o)) return false;\n${buildKeyCheckCode(keys, '    ')}`
+    : '';
+  const source = `"use strict"; return function encodeMany(rows) {
+  const count = rows.length;
+  let buf = state.buf;
+  let dv = state.dv;
+  if (${base} > buf.byteLength) { grow(0, ${base}); buf = state.buf; dv = state.dv; }
+${headerWrite}
+  dv.setUint32(${header.byteLength}, count, true);
+  let p = ${base};
+  let v;
+  for (let r = 0; r < count; r++) {
+    const o = rows[r];
+${rowGuard}
+    if (${minRow} > 0 && p + ${minRow} > buf.byteLength) { grow(p, p + ${minRow}); buf = state.buf; dv = state.dv; }
+${fields}
+  }
+  state.pos = p;
+  return true;
+};`;
+  try {
+    return new Function('state', 'grow', 'writeStrUtf8', 'throwStrLen', 'header', 'keys', source)( // NOSONAR: field names are escaped
+      state, grow, writeStrUtf8, throwStrLen, header, keys,
+    ) as GeneratedManyEncoder;
+  } catch {
+    return null;
+  }
+}
+
+function ensure(extra: number): void {
+  const needed = state.pos + extra;
+  if (needed <= state.buf.byteLength) return;
+  grow(state.pos, needed);
+}
+
+function writeRaw(bytes: Uint8Array): void {
+  ensure(bytes.byteLength);
+  state.buf.set(bytes, state.pos);
+  state.pos += bytes.byteLength;
+}
+
+function writeStringValue(s: string): void {
+  state.pos = writeStr(s, state.pos, 0);
+}
+
+function inferObjectSchema(value: Record<string, unknown>): { keys: string[]; types: number[] } {
+  const keys = Object.keys(value);
+  const n = keys.length;
+  const types = new Array<number>(n);
+  for (let i = 0; i < n; i++) types[i] = valueType(value[keys[i]!]);
+  return { keys, types };
+}
+
+function writeObjectPayload(value: Record<string, unknown>, keys: readonly string[], types: readonly number[]): void {
+  for (let i = 0; i < keys.length; i++) writeValue(value[keys[i]!], types[i]!);
+}
+
+function writeObject(value: Record<string, unknown>): void {
+  const schema = inferObjectSchema(value);
+  writeRaw(getCachedShape(schema.keys, schema.types).header);
+  writeObjectPayload(value, schema.keys, schema.types);
+}
+
+function writeArray(value: readonly unknown[]): void {
+  const len = value.length;
+  if (len > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
+  if (len > 0) {
+    const first = value[0];
+    if (first === null || typeof first !== 'object') {
+      let commonType = valueType(first);
+      let allPrimitives = true;
+      let compatible = true;
+      for (let i = 1; i < len; i++) {
+        const item = value[i];
+        if (item !== null && typeof item === 'object') {
+          allPrimitives = false;
+          break;
+        }
+        const itemType = valueType(item);
+        if (compatible && itemType !== commonType) {
+          if ((itemType === T_I32 || itemType === T_F64) && (commonType === T_I32 || commonType === T_F64)) {
+            commonType = T_F64;
+          } else {
+            compatible = false;
+          }
+        }
+      }
+      if (allPrimitives && compatible) {
+        ensure(6);
+        state.buf[state.pos++] = 3;
+        state.buf[state.pos++] = commonType;
+        state.dv.setUint32(state.pos, len, true);
+        state.pos += 4;
+        for (let i = 0; i < len; i++) writeValue(value[i], commonType);
+        return;
+      }
+    } else if (!Array.isArray(first)) {
+      let allObjects = true;
+      for (let i = 1; i < len; i++) {
+        const item = value[i];
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+          allObjects = false;
+          break;
+        }
+      }
+      if (allObjects) {
+        const firstSchema = inferObjectSchema(first as Record<string, unknown>);
+        const keys = firstSchema.keys;
+        const kLen = keys.length;
+        const types = firstSchema.types;
+        let homogeneous = true;
+        for (let i = 1; i < len; i++) {
+          const row = value[i] as Record<string, unknown>;
+          const rowKeys = Object.keys(row);
+          if (rowKeys.length !== kLen) { homogeneous = false; break; }
+          for (let j = 0; j < kLen; j++) {
+            if (rowKeys[j] !== keys[j]) { homogeneous = false; break; }
+            const rt = valueType(row[keys[j]!]);
+            const ct = types[j]!;
+            if (rt !== ct) {
+              if ((ct === T_I32 || ct === T_F64) && (rt === T_I32 || rt === T_F64)) {
+                types[j] = T_F64;
+              } else {
+                homogeneous = false;
+                break;
+              }
+            }
+          }
+          if (!homogeneous) break;
+        }
+        if (homogeneous) {
+          ensure(1);
+          state.buf[state.pos++] = 1;
+          writeRaw(getCachedShape(keys, types).header);
+          ensure(4);
+          state.dv.setUint32(state.pos, len, true);
+          state.pos += 4;
+          for (let i = 0; i < len; i++) writeObjectPayload(value[i] as Record<string, unknown>, keys, types);
+          return;
+        }
+        ensure(5);
+        state.buf[state.pos++] = 2;
+        state.dv.setUint32(state.pos, len, true);
+        state.pos += 4;
+        for (let i = 0; i < len; i++) writeObject(value[i] as Record<string, unknown>);
+        return;
+      }
+    }
+  }
+  ensure(5);
+  state.buf[state.pos++] = 0;
+  state.dv.setUint32(state.pos, len, true);
+  state.pos += 4;
+  for (let i = 0; i < len; i++) {
+    const item = value[i];
+    const type = valueType(item);
+    ensure(1);
+    state.buf[state.pos++] = type;
+    writeValue(item, type);
+  }
+}
+
+function writeValue(value: unknown, type: number): void {
+  if (type === T_STR) { writeStringValue(value as string); return; }
+  if (type === T_I32) { ensure(4); state.dv.setInt32(state.pos, value as number, true); state.pos += 4; return; }
+  if (type === T_F64) { ensure(8); state.dv.setFloat64(state.pos, value as number, true); state.pos += 8; return; }
+  if (type === T_BOOL) { ensure(1); state.buf[state.pos++] = (value as boolean) ? 1 : 0; return; }
+  if (type === T_OBJECT) { writeObject(value as Record<string, unknown>); return; }
+  writeArray(value as unknown[]);
+}
+
+function writeNonAsciiKey(key: string, startChar: number, buf: Uint8Array, hp: number): number {
+  const len = key.length;
+  for (let j = startChar; j < len; j++) {
+    if (key.charCodeAt(j) === 0) throw new TypeError('Field names must not contain NUL');
+  }
+  return writeUtf8Inline(key, startChar, buf, buf === state.buf ? state.nbuf : null, hp);
+}
+
+function encodeSimpleGeneric(value: Record<string, unknown>): Uint8Array {
+  state.pos = 0;
+  writeObject(value);
+  return state.buf.subarray(0, state.pos);
+}
+
+function promoteOrHitLayout(
+  h: number, hp: number, value: Record<string, unknown>, isSecondSighting: boolean,
+): void {
+  const wSlot = h & WARM_MASK;
+  let shape = warmHashes[wSlot] === h ? warmShapes[wSlot]! : null;
+  const buf = state.buf;
+  if (shape !== null && matchesHeaderBytes(buf, hp, shape.header)) {
+    touchShape(shape);
+    return;
+  }
+  const keys = Object.keys(value);
+  const types: number[] = [];
+  let p = 0;
+  while (p < hp - 1) {
+    types.push(buf[p++]!);
+    while (buf[p] !== 0) p++;
+    p++;
+  }
+  shape = getCachedShape(keys, types, buf.slice(0, hp));
+  if (isSecondSighting && shape.uses === 0) {
+    shape.uses = 1; // count the earlier cold sighting so the layout specializes now
+  }
+  touchShape(shape);
+  warmHashes[wSlot] = h;
+  warmShapes[wSlot] = shape;
+}
+
+/**
+ * Encodes an object, recursively supporting nested objects and arrays. The returned view aliases
+ * an internal reusable buffer and is valid until the next encode call; copy it to retain it.
+ */
+export function encodeSimple(value: Record<string, unknown>): Uint8Array {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('Expected a plain object');
+  }
+  const fn = lastEncodeFn;
+  if (fn !== null && fn(value)) {
+    return state.buf.subarray(0, state.pos);
+  }
+  // Keep the single-pass cold path inline in encodeSimple so it tiers up alongside warm calls
+  // rather than remaining in the interpreter during short bursts of unseen schemas.
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return encodeSimpleGeneric(value);
+  let buf = state.buf;
+  let cap = buf.byteLength;
+  let pbuf = payloadBuf;
+  let pdv = payloadDv;
+  let pcap = pbuf.byteLength;
+  let hp = 0;
+  let pp = 0;
+  let hash = 0x811c9dc5;
+
+  for (const key in value) {
+    const v = value[key];
+    const tv = typeof v;
+    let type: number;
+    if (tv === 'number') {
+      const num = v as number;
+      if ((num | 0) === num && (num !== 0 || 1 / num > 0)) {
+        type = T_I32;
+        if (pp + 4 > pcap) { growPayload(pp, pp + 4); pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength; }
+        pdv.setInt32(pp, num, true);
+        pp += 4;
+      } else {
+        type = T_F64;
+        if (pp + 8 > pcap) { growPayload(pp, pp + 8); pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength; }
+        pdv.setFloat64(pp, num, true);
+        pp += 8;
+      }
+    } else if (tv === 'string') {
+      type = T_STR;
+      const s = v as string;
+      const sl = s.length;
+      if (sl > MAX_STRING_BYTES) throwStrLen();
+      if (pp + 2 + sl > pcap) { growPayload(pp, pp + 2 + sl); pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength; }
+      let q = pp + 2;
+      let j = 0;
+      for (; j < sl; j++) {
+        const c = s.charCodeAt(j);
+        if (c >= 0x80) break;
+        pbuf[q++] = c;
+      }
+      if (j === sl) {
+        pbuf[pp] = sl & 0xff;
+        pbuf[pp + 1] = sl >>> 8;
+        pp = q;
+      } else {
+        pp = writePayloadStrUtf8(s, j, pp, q);
+        pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength;
+      }
+    } else if (tv === 'boolean') {
+      type = T_BOOL;
+      if (pp >= pcap) { growPayload(pp, pp + 1); pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength; }
+      pbuf[pp++] = (v as boolean) ? 1 : 0;
+    } else if (v !== null && tv === 'object') {
+      return encodeSimpleGeneric(value);
+    } else {
+      throw new TypeError(`Unsupported value type: ${tv}`);
+    }
+
+    const kl = key.length;
+    if (hp + 3 + kl * 3 > cap) { grow(hp, hp + 3 + kl * 3); buf = state.buf; cap = buf.byteLength; }
+    buf[hp++] = type;
+    hash = ((hash << 5) - hash + type) | 0;
+    for (let j = 0; j < kl; j++) {
+      const c = key.charCodeAt(j);
+      if (((c - 1) >>> 0) >= 0x7f) {
+        hp = writeNonAsciiKey(key, j, buf, hp);
+        for (; j < kl; j++) hash = ((hash << 5) - hash + key.charCodeAt(j)) | 0;
+        break;
+      }
+      buf[hp++] = c;
+      hash = ((hash << 5) - hash + c) | 0;
+    }
+    buf[hp++] = 0;
+    hash = ((hash << 5) - hash + 0xff) | 0;
+  }
+
+  if (hp + 1 + pp > cap) { grow(hp, hp + 1 + pp); buf = state.buf; }
+  buf[hp++] = 0;
+
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x45d9f3b);
+  hash ^= hash >>> 16;
+  const h = hash | 1;
+  const cSlot = h & COLD_MASK;
+  const prevCold = coldHashes[cSlot]!;
+  if (prevCold === h) {
+    promoteOrHitLayout(h, hp, value, true);
+  } else if (warmHashes[h & WARM_MASK] === h) {
+    coldHashes[cSlot] = h;
+    promoteOrHitLayout(h, hp, value, false);
+  } else {
+    coldHashes[cSlot] = h;
+    if (++coldMissStreak >= 2) lastEncodeFn = null;
+  }
+
+  if (pp <= 28) {
+    for (let i = 0; i < pp; i++) buf[hp + i] = pbuf[i]!;
+  } else {
+    buf.set(pbuf.subarray(0, pp), hp);
+  }
+  return buf.subarray(0, hp + pp);
+}
+
+function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: string[]; types: number[] } | null {
+  const first = rows[0];
+  if (first === null || first === undefined || typeof first !== 'object' || Array.isArray(first)) {
+    throw new TypeError('encodeSimpleMany() expects plain objects');
+  }
+  const keys = Object.keys(first);
+  const kLen = keys.length;
+  const types = new Array<number>(kLen);
+  for (let i = 0; i < kLen; i++) types[i] = valueType(first[keys[i]!]);
+  const rLen = rows.length;
+  for (let r = 1; r < rLen; r++) {
+    const row = rows[r];
+    if (row === null || row === undefined || typeof row !== 'object' || Array.isArray(row)) {
+      throw new TypeError('encodeSimpleMany() expects plain objects');
+    }
+    const actual = Object.keys(row);
+    if (actual.length !== kLen) return null;
+    for (let i = 0; i < kLen; i++) {
+      if (actual[i] !== keys[i]) return null;
+      const type = valueType(row[keys[i]!]);
+      const current = types[i]!;
+      if (current !== type) {
+        if ((current === T_I32 || current === T_F64) && (type === T_I32 || type === T_F64)) {
+          types[i] = T_F64;
+        } else {
+          return null;
+        }
+      }
+    }
+  }
+  return { keys, types };
+}
+
+export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Uint8Array {
+  if (!Array.isArray(values)) throw new TypeError('encodeSimpleMany() expects an array');
+  if (values.length > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
+  state.pos = 0;
+  if (values.length === 0) {
+    ensure(5);
+    state.buf[0] = 0;
+    state.dv.setUint32(1, 0, true);
+    state.pos = 5;
+    return state.buf.subarray(0, 5);
+  }
+  const cached = lastManyShape;
+  if (cached !== null) {
+    if (cached.encodeManyValidated === null) {
+      cached.encodeManyValidated = compileManyEncoder(cached, true);
+    }
+    if (cached.encodeManyValidated !== null && cached.encodeManyValidated(values)) {
+      return state.buf.subarray(0, state.pos);
+    }
+    state.pos = 0;
+  }
+  const schema = inferManyShape(values);
+  let hasComposite = false;
+  if (schema !== null) {
+    for (let i = 0; i < schema.types.length; i++) {
+      const t = schema.types[i]!;
+      if (t === T_OBJECT || t === T_ARRAY) { hasComposite = true; break; }
+    }
+  }
+  if (schema !== null && !hasComposite) {
+    const shape = getCachedShape(schema.keys, schema.types);
+    lastManyShape = shape;
+    if (shape.encodeMany === null) shape.encodeMany = compileManyEncoder(shape, false);
+    if (shape.encodeMany !== null) {
+      shape.encodeMany(values);
+    } else {
+      writeRaw(shape.header);
+      ensure(4);
+      state.dv.setUint32(state.pos, values.length, true);
+      state.pos += 4;
+      for (let i = 0; i < values.length; i++) writeObjectPayload(values[i]!, schema.keys, schema.types);
+    }
+  } else {
+    // Keep the many-frame API distinct from an empty-schema primitive frame,
+    // then reuse the recursive object-array format (shared or per-row header).
+    ensure(2);
+    state.buf[state.pos++] = 0;
+    state.buf[state.pos++] = 0xfe;
+    writeArray(values);
+  }
+  return state.buf.subarray(0, state.pos);
+}
+
+interface HeaderField {
+  readonly type: number;
+  readonly name: string;
+}
+
+/**
+ * Scans a header starting at `offset` and returns `end` if flat, or `-end` if any field is composite.
+ */
+function scanHeader(u8: Uint8Array, offset: number): number {
+  let p = offset;
+  const length = u8.byteLength;
+  let composite = false;
+  for (;;) {
+    if (p >= length) throw new Error('Unterminated header');
+    const type = u8[p]!;
+    if (type === 0) return composite ? -(p + 1) : p + 1;
+    if (type > T_ARRAY) throw new Error(`Unknown field type: ${type}`);
+    if (type >= T_OBJECT) composite = true;
+    p++;
+    while (p < length && u8[p] !== 0) p++;
+    if (p >= length) throw new Error('Unterminated field name');
+    p++;
+  }
+}
+
+function headerKey(u8: Uint8Array, start: number, end: number): string {
+  let key = '';
+  for (let i = start; i < end; i++) key += String.fromCharCode(u8[i]!);
+  return key;
+}
+
+function parseHeader(u8: Uint8Array, offset: number, end: number): HeaderField[] {
+  const fields: HeaderField[] = [];
+  const seen = new Set<string>();
+  let p = offset;
+  while (p < end - 1) {
+    const type = u8[p++]!;
+    const start = p;
+    while (u8[p] !== 0) p++;
+    let name: string;
+    try {
+      name = readStr(u8, start, p - start);
+    } catch {
+      throw new Error('Invalid UTF-8 field name');
+    }
+    p++;
+    if (seen.has(name)) throw new Error(`Duplicate field name: ${name}`);
+    seen.add(name);
+    if (fields.length >= MAX_FIELDS) throw new Error('Too many fields');
+    fields.push({ type, name });
+  }
+  return fields;
+}
+
+const recursiveHeaderCache = new Map<string, HeaderField[]>();
+
+function parseHeaderCached(u8: Uint8Array, offset: number, end: number): HeaderField[] {
+  const key = headerKey(u8, offset, end);
+  let fields = recursiveHeaderCache.get(key);
+  if (fields === undefined) {
+    fields = parseHeader(u8, offset, end);
+    if (recursiveHeaderCache.size >= MAX_CACHED_HEADERS) {
+      const oldest = recursiveHeaderCache.keys().next().value;
+      if (oldest !== undefined) recursiveHeaderCache.delete(oldest);
+    }
+    recursiveHeaderCache.set(key, fields);
+  }
+  return fields;
+}
+
+function readF64At(u8: Uint8Array, p: number): number {
+  f64U8[0] = u8[p]!;
+  f64U8[1] = u8[p + 1]!;
+  f64U8[2] = u8[p + 2]!;
+  f64U8[3] = u8[p + 3]!;
+  f64U8[4] = u8[p + 4]!;
+  f64U8[5] = u8[p + 5]!;
+  f64U8[6] = u8[p + 6]!;
+  f64U8[7] = u8[p + 7]!;
+  return IS_LITTLE_ENDIAN ? f64Arr[0]! : f64Dv.getFloat64(0, true);
+}
+
+function readI32At(u8: Uint8Array, p: number): number {
+  return u8[p]! | (u8[p + 1]! << 8) | (u8[p + 2]! << 16) | (u8[p + 3]! << 24);
+}
+
+let readPos = 0;
+
+function readU32Cursor(u8: Uint8Array): number {
+  const p = readPos;
+  if (p + 4 > u8.byteLength) throw new Error('Truncated uint32');
+  readPos = p + 4;
+  return (u8[p]! | (u8[p + 1]! << 8) | (u8[p + 2]! << 16) | (u8[p + 3]! << 24)) >>> 0;
+}
+
+function readPrimitive(u8: Uint8Array, type: number): unknown {
+  const p = readPos;
+  const len = u8.byteLength;
+  if (type === T_STR) {
+    if (p + 2 > len) throw new Error('Truncated string length');
+    const n = u8[p]! | (u8[p + 1]! << 8);
+    const start = p + 2;
+    if (n > len - start) throw new Error('Truncated string');
+    readPos = start + n;
+    return readStr(u8, start, n);
+  }
+  if (type === T_I32) {
+    if (p + 4 > len) throw new Error('Truncated int32');
+    readPos = p + 4;
+    return readI32At(u8, p);
+  }
+  if (type === T_F64) {
+    if (p + 8 > len) throw new Error('Truncated float64');
+    readPos = p + 8;
+    return readF64At(u8, p);
+  }
+  if (type === T_BOOL) {
+    if (p + 1 > len) throw new Error('Truncated boolean');
+    readPos = p + 1;
+    return u8[p] === 1;
+  }
+  throw new Error(`Unknown value type: ${type}`);
+}
+
+function defineDecoded(out: Record<string, unknown>, name: string, value: unknown): void {
+  if (name === '__proto__') {
+    Object.defineProperty(out, name, { value, enumerable: true, configurable: true, writable: true });
+  } else {
+    out[name] = value;
+  }
+}
+
+function readObjectFields(u8: Uint8Array, fields: readonly HeaderField[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i]!;
+    const t = field.type;
+    const value = t === T_OBJECT ? readObjectAt(u8)
+      : t === T_ARRAY ? readArrayAt(u8)
+        : readPrimitive(u8, t);
+    defineDecoded(out, field.name, value);
+  }
+  return out;
+}
+
+function readObjectAt(u8: Uint8Array): Record<string, unknown> {
+  const rawEnd = scanHeader(u8, readPos);
+  const end = rawEnd < 0 ? -rawEnd : rawEnd;
+  const fields = parseHeaderCached(u8, readPos, end);
+  readPos = end;
+  return readObjectFields(u8, fields);
+}
+
+function readArrayAt(u8: Uint8Array): unknown[] {
+  if (readPos >= u8.byteLength) throw new Error('Truncated array kind');
+  const kind = u8[readPos++]!;
+  if (kind === 3) {
+    if (readPos >= u8.byteLength) throw new Error('Truncated primitive array type');
+    const type = u8[readPos++]!;
+    if (type < T_BOOL || type > T_STR) throw new Error(`Unknown primitive array type: ${type}`);
+    const count = readU32Cursor(u8);
+    if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+    const out: unknown[] = new Array(count);
+    for (let i = 0; i < count; i++) out[i] = readPrimitive(u8, type);
+    return out;
+  }
+  if (kind === 1) {
+    const rawEnd = scanHeader(u8, readPos);
+    const end = rawEnd < 0 ? -rawEnd : rawEnd;
+    const fields = parseHeaderCached(u8, readPos, end);
+    readPos = end;
+    const count = readU32Cursor(u8);
+    if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+    const out: unknown[] = new Array(count);
+    for (let i = 0; i < count; i++) out[i] = readObjectFields(u8, fields);
+    return out;
+  }
+  const count = readU32Cursor(u8);
+  if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+  const out: unknown[] = new Array(count);
+  if (kind === 2) {
+    for (let i = 0; i < count; i++) out[i] = readObjectAt(u8);
+  } else if (kind === 0) {
+    for (let i = 0; i < count; i++) {
+      if (readPos >= u8.byteLength) throw new Error('Truncated array element type');
+      const type = u8[readPos++]!;
+      out[i] = type === T_OBJECT ? readObjectAt(u8)
+        : type === T_ARRAY ? readArrayAt(u8)
+          : readPrimitive(u8, type);
+    }
+  } else {
+    throw new Error(`Unknown array kind: ${kind}`);
+  }
+  return out;
+}
+
+function decodeRecursive(u8: Uint8Array): Record<string, unknown> {
+  readPos = 0;
+  const value = readObjectAt(u8);
+  if (readPos !== u8.byteLength) throwTrailing();
+  return value;
+}
+
+type CheckedDecoder = (u8: Uint8Array) => Record<string, unknown> | null;
+type CheckedManyDecoder = (u8: Uint8Array) => Record<string, unknown>[] | null;
+
+function matchesHeader(u8: Uint8Array, header: Uint8Array): boolean {
+  const n = header.byteLength;
+  if (u8.byteLength < n) return false;
+  for (let i = 0; i < n; i++) {
+    if (u8[i] !== header[i]) return false;
+  }
+  return true;
+}
+
+function buildHeaderCheckExpr(header: Uint8Array): string {
+  const len = header.byteLength;
+  const parts: string[] = [`len < ${len}`];
+  if (len <= 128) {
+    let i = 0;
+    while (i + 4 <= len) {
+      const word = header[i]! | (header[i + 1]! << 8) | (header[i + 2]! << 16) | (header[i + 3]! << 24);
+      parts.push(`(u8[${i}] | (u8[${i + 1}] << 8) | (u8[${i + 2}] << 16) | (u8[${i + 3}] << 24)) !== ${word}`);
+      i += 4;
+    }
+    while (i < len) {
+      parts.push(`u8[${i}] !== ${header[i]!}`);
+      i++;
+    }
+  } else {
+    parts.push('!matchesHeader(u8, header)');
+  }
+  return parts.join(' || ');
+}
+
+function minRowInfo(fields: readonly HeaderField[]): {
+  minRow: number; stringCount: number; hasNumeric: boolean; tailMin: number[];
+} {
+  const n = fields.length;
+  const tailMin = new Array<number>(n);
+  let minRow = 0;
+  let stringCount = 0;
+  let hasNumeric = false;
+  for (let i = n - 1; i >= 0; i--) {
+    tailMin[i] = minRow;
+    const type = fields[i]!.type;
+    if (type === T_BOOL) minRow += 1;
+    else if (type === T_I32) { minRow += 4; hasNumeric = true; }
+    else if (type === T_F64) { minRow += 8; hasNumeric = true; }
+    else if (type === T_STR) { minRow += 2; stringCount++; }
+    else throw new Error(`Unknown field type: ${type}`);
+  }
+  return { minRow, stringCount, hasNumeric, tailMin };
+}
+
+function decoderProperties(
+  fields: readonly HeaderField[], tailMin: readonly number[], limitVar: string, useDataView: boolean,
+): string {
+  const lines = new Array<string>(fields.length);
+  for (let i = 0; i < fields.length; i++) {
+    const { type, name } = fields[i]!;
+    const key = name === '__proto__' ? `[${fieldKey(name)}]` : fieldKey(name);
+    if (type === T_BOOL) {
+      lines[i] = `${key}: u8[p++] === 1`;
+    } else if (type === T_I32) {
+      lines[i] = useDataView
+        ? `${key}: (p += 4, dv.getInt32(p - 4, true))`
+        : `${key}: (p += 4, u8[p - 4] | (u8[p - 3] << 8) | (u8[p - 2] << 16) | (u8[p - 1] << 24))`;
+    } else if (type === T_F64) {
+      lines[i] = useDataView
+        ? `${key}: (p += 8, dv.getFloat64(p - 8, true))`
+        : `${key}: (p += 8, readF64At(u8, p - 8))`;
+    } else if (type === T_STR) {
+      const tail = tailMin[i]!;
+      const bound = tail === 0 ? `n > ${limitVar} - p` : `n + ${tail} > ${limitVar} - p`;
+      lines[i] = `${key}: (n = u8[p] | (u8[p + 1] << 8), p += 2, ${bound} ? throwTruncated() : (q = p, p += n, readStr(u8, q, n)))`;
+    } else {
+      throw new Error(`Unknown field type: ${type}`);
+    }
+  }
+  return lines.join(',\n');
+}
+
+function compileClosureDecoder(
+  header: Uint8Array, fields: readonly HeaderField[], start: number, minRow: number, tailMin: readonly number[],
+): CheckedDecoder {
+  const minTotal = start + minRow;
+  return (u8) => {
+    const len = u8.byteLength;
+    if (!matchesHeader(u8, header)) return null;
+    if (len < minTotal) throwTruncated();
+    const out: Record<string, unknown> = {};
+    let p = start;
+    for (let i = 0; i < fields.length; i++) {
+      const { type, name } = fields[i]!;
+      let value: unknown;
+      if (type === T_BOOL) {
+        value = u8[p++] === 1;
+      } else if (type === T_I32) {
+        value = readI32At(u8, p);
+        p += 4;
+      } else if (type === T_F64) {
+        value = readF64At(u8, p);
+        p += 8;
+      } else {
+        const n = u8[p]! | (u8[p + 1]! << 8);
+        p += 2;
+        if (n + tailMin[i]! > len - p) throwTruncated();
+        value = readStr(u8, p, n);
+        p += n;
+      }
+      defineDecoded(out, name, value);
+    }
+    if (p !== len) throwTrailing();
+    return out;
+  };
+}
+
+function compileDecoder(header: Uint8Array, fields: readonly HeaderField[], start: number): CheckedDecoder {
+  const { minRow, stringCount, tailMin } = minRowInfo(fields);
+  const minTotal = start + minRow;
+  const checkHeader = buildHeaderCheckExpr(header);
+  const properties = decoderProperties(fields, tailMin, 'len', false);
+  const boundsCheck = stringCount === 0
+    ? `  if (len !== ${minTotal}) { if (len < ${minTotal}) throwTruncated(); throwTrailing(); }`
+    : `  if (len < ${minTotal}) throwTruncated();`;
+  const endCheck = stringCount === 0 ? '' : '  if (p !== len) throwTrailing();';
+  const source = `"use strict"; return function decode(u8) {
+  const len = u8.byteLength;
+  if (${checkHeader}) return null;
+${boundsCheck}
+  let p = ${start};
+  let n = 0;
+  let q = 0;
+  const out = {
+${properties}
+  };
+${endCheck}
+  return out;
+};`;
+  try {
+    return new Function( // NOSONAR: field names are escaped
+      'readStr', 'readF64At', 'matchesHeader', 'header', 'throwTruncated', 'throwTrailing', source,
+    )(readStr, readF64At, matchesHeader, header, throwTruncated, throwTrailing) as CheckedDecoder;
+  } catch {
+    return compileClosureDecoder(header, fields, start, minRow, tailMin);
+  }
+}
+
+function compileClosureManyDecoder(
+  header: Uint8Array, fields: readonly HeaderField[], start: number, minRow: number, tailMin: readonly number[],
+): CheckedManyDecoder {
+  return (u8) => {
+    const len = u8.byteLength;
+    if (!matchesHeader(u8, header)) return null;
+    let p = start;
+    if (p + 4 > len) throw new Error('Truncated collection count');
+    const count = readI32At(u8, p) >>> 0;
+    p += 4;
+    if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+    if (minRow > 0 && count > Math.floor((len - p) / minRow)) {
+      throw new Error('Collection length exceeds remaining input');
+    }
+    const out = new Array<Record<string, unknown>>(count);
+    let rowLimit = count > 0 ? len - (count - 1) * minRow : len;
+    for (let r = 0; r < count; r++) {
+      const row: Record<string, unknown> = {};
+      for (let i = 0; i < fields.length; i++) {
+        const { type, name } = fields[i]!;
+        let value: unknown;
+        if (type === T_BOOL) {
+          value = u8[p++] === 1;
+        } else if (type === T_I32) {
+          value = readI32At(u8, p);
+          p += 4;
+        } else if (type === T_F64) {
+          value = readF64At(u8, p);
+          p += 8;
+        } else {
+          const n = u8[p]! | (u8[p + 1]! << 8);
+          p += 2;
+          if (n + tailMin[i]! > rowLimit - p) throwTruncated();
+          value = readStr(u8, p, n);
+          p += n;
+        }
+        defineDecoded(row, name, value);
+      }
+      rowLimit += minRow;
+      out[r] = row;
+    }
+    if (p !== len) throwTrailing();
+    return out;
+  };
+}
+
+function compileManyDecoder(header: Uint8Array, fields: readonly HeaderField[], start: number): CheckedManyDecoder {
+  const { minRow, stringCount, hasNumeric, tailMin } = minRowInfo(fields);
+  const checkHeader = buildHeaderCheckExpr(header);
+  const properties = decoderProperties(fields, tailMin, 'rowLimit', hasNumeric);
+  const countCheck = stringCount === 0
+    ? `  if (${minRow} > 0 && count > Math.floor((len - p) / ${minRow})) throw new Error('Collection length exceeds remaining input');\n  if (len - p !== count * ${minRow}) throwTrailing();`
+    : `  if (${minRow} > 0 && count > Math.floor((len - p) / ${minRow})) throw new Error('Collection length exceeds remaining input');`;
+  const dvDecl = hasNumeric ? '  const dv = new DataView(u8.buffer, u8.byteOffset, len);' : '';
+  const limitDecl = stringCount === 0 ? '' : `  let rowLimit = count > 0 ? len - (count - 1) * ${minRow} : len;`;
+  const limitStep = stringCount === 0 ? '' : `    rowLimit += ${minRow};`;
+  const endCheck = stringCount === 0 ? '' : '  if (p !== len) throwTrailing();';
+  const source = `"use strict"; return function decodeMany(u8) {
+  const len = u8.byteLength;
+  if (${checkHeader}) return null;
+  let p = ${start};
+  if (p + 4 > len) throw new Error('Truncated collection count');
+  const count = (u8[p] | (u8[p + 1] << 8) | (u8[p + 2] << 16) | (u8[p + 3] << 24)) >>> 0;
+  p += 4;
+  if (count > ${MAX_COLLECTION_LENGTH}) throw new Error('Collection length exceeds limit');
+${countCheck}
+  if (count === 0) { if (p !== len) throwTrailing(); return []; }
+${dvDecl}
+  let n = 0;
+  let q = 0;
+${limitDecl}
+  const out = new Array(count);
+  for (let i = 0; i < count; i++) {
+    out[i] = {
+${properties}
+    };
+${limitStep}
+  }
+${endCheck}
+  return out;
+};`;
+  try {
+    return new Function( // NOSONAR: field names are escaped
+      'readStr', 'matchesHeader', 'header', 'throwTruncated', 'throwTrailing', source,
+    )(readStr, matchesHeader, header, throwTruncated, throwTrailing) as CheckedManyDecoder;
+  } catch {
+    return compileClosureManyDecoder(header, fields, start, minRow, tailMin);
+  }
+}
+
+const decoderCache = new Map<string, CheckedDecoder>();
+let lastDecoder: CheckedDecoder | null = null;
+
+function decodeSimpleSlow(u8: Uint8Array): Record<string, unknown> {
+  const end = scanHeader(u8, 0);
+  if (end < 0) return decodeRecursive(u8);
+  const key = headerKey(u8, 0, end);
+  let decoder = decoderCache.get(key);
+  if (decoder === undefined) {
+    const header = u8.slice(0, end);
+    const fields = parseHeader(u8, 0, end);
+    decoder = compileDecoder(header, fields, end);
+    if (decoderCache.size >= MAX_CACHED_DECODERS) {
+      const oldest = decoderCache.keys().next().value;
+      if (oldest !== undefined) decoderCache.delete(oldest);
+    }
+    decoderCache.set(key, decoder);
+  }
+  lastDecoder = decoder;
+  return decoder(u8)!;
+}
+
+export function decodeSimple(input: Uint8Array | ArrayBuffer): Record<string, unknown> {
+  const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const cached = lastDecoder;
+  if (cached !== null) {
+    const out = cached(u8);
+    if (out !== null) return out;
+  }
+  return decodeSimpleSlow(u8);
+}
+
+const manyDecoderCache = new Map<string, CheckedManyDecoder>();
+let lastManyDecoder: CheckedManyDecoder | null = null;
+
+function decodeSimpleManySlow(u8: Uint8Array): Record<string, unknown>[] {
+  const rawEnd = scanHeader(u8, 0);
+  const end = rawEnd < 0 ? -rawEnd : rawEnd;
+  const key = headerKey(u8, 0, end);
+  let decoder = manyDecoderCache.get(key);
+  if (decoder === undefined) {
+    const header = u8.slice(0, end);
+    const fields = parseHeader(u8, 0, end);
+    decoder = compileManyDecoder(header, fields, end);
+    if (manyDecoderCache.size >= MAX_CACHED_DECODERS) {
+      const oldest = manyDecoderCache.keys().next().value;
+      if (oldest !== undefined) manyDecoderCache.delete(oldest);
+    }
+    manyDecoderCache.set(key, decoder);
+  }
+  lastManyDecoder = decoder;
+  return decoder(u8)!;
+}
+
+export function decodeSimpleMany(input: Uint8Array | ArrayBuffer): Record<string, unknown>[] {
+  const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (u8.byteLength >= 2 && u8[0] === 0 && u8[1] === 0xfe) {
+    readPos = 2;
+    const out = readArrayAt(u8);
+    if (readPos !== u8.byteLength) throwTrailing();
+    for (let i = 0; i < out.length; i++) {
+      const item = out[i];
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error('Collection frame does not contain objects');
+      }
+    }
+    return out as Record<string, unknown>[];
+  }
+  const cached = lastManyDecoder;
+  if (cached !== null) {
+    const out = cached(u8);
+    if (out !== null) return out;
+  }
+  return decodeSimpleManySlow(u8);
+}
