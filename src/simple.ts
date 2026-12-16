@@ -591,21 +591,16 @@ function buildHeaderWriteCode(header: Uint8Array, relative = false): string {
 }
 
 function buildKeyCheckCode(keys: readonly string[], indent: string): string {
-  // Narrow shapes: for-in walks the map's enum cache without allocating an Object.keys
-  // array per frame/row (measured faster for <= 16 keys). Wide shapes: Object.keys plus an
-  // indexed scan wins in context (for-in per-iteration overhead grows with key count).
-  // for-in yields the same own keys in the same order as Object.keys; inherited enumerable
-  // keys only ever cause extra iterations, i.e. a safe reject + fallback.
+  // for-in walks V8's enum cache without allocating an Object.keys array per frame/row.
+  // It yields own keys in insertion order; inherited enumerable keys only cause extra
+  // iterations, i.e. a safe reject + fallback.
   const n = keys.length;
   const guard = n > 0 ? `${indent}if (o[${fieldKey(keys[0]!)}] === undefined) return false;\n` : '';
-  if (n <= 16) {
-    return (
-      `${guard}${indent}let ki = 0;\n` +
-      `${indent}for (const k in o) { if (ki >= ${n} || k !== keys[ki]) return false; ki++; }\n` +
-      `${indent}if (ki !== ${n}) return false;`
-    );
-  }
-  return `${guard}${indent}const actual = Object.keys(o);\n${indent}if (actual.length !== ${n}) return false;\n${indent}for (let ki = 0; ki < ${n}; ki++) if (actual[ki] !== keys[ki]) return false;`;
+  return (
+    `${guard}${indent}let ki = 0;\n` +
+    `${indent}for (const k in o) { if (ki >= ${n} || k !== keys[ki]) return false; ki++; }\n` +
+    `${indent}if (ki !== ${n}) return false;`
+  );
 }
 
 interface FieldCode {
@@ -812,10 +807,15 @@ function writeStringValue(s: string): void {
 }
 
 function inferObjectSchema(value: Record<string, unknown>): { keys: string[]; types: number[] } {
-  const keys = Object.keys(value);
-  const n = keys.length;
-  const types = new Array<number>(n);
-  for (let i = 0; i < n; i++) types[i] = valueType(value[keys[i]!]);
+  const keys: string[] = [];
+  const types: number[] = [];
+  const proto = (value as { __proto__?: unknown }).__proto__; // NOSONAR: fast prototype guard in hot path
+  const ownOnly = proto !== Object.prototype && proto !== undefined;
+  for (const key in value) {
+    if (ownOnly && !Object.hasOwn(value, key)) continue;
+    keys.push(key);
+    types.push(valueType(value[key]));
+  }
   return { keys, types };
 }
 
@@ -908,11 +908,12 @@ function writeArray(value: readonly unknown[]): void { // NOSONAR: hot-path stat
         let homogeneous = true;
         for (let i = 1; i < len; i++) {
           const row = value[i] as Record<string, unknown>;
-          const rowKeys = Object.keys(row);
-          if (rowKeys.length !== kLen) { homogeneous = false; break; }
-          for (let j = 0; j < kLen; j++) {
-            if (rowKeys[j] !== keys[j]) { homogeneous = false; break; }
-            const rt = valueType(row[keys[j]!]);
+          const rowProto = (row as { __proto__?: unknown }).__proto__; // NOSONAR: fast prototype guard in hot path
+          if (rowProto !== Object.prototype && rowProto !== undefined) { homogeneous = false; break; }
+          let j = 0;
+          for (const key in row) {
+            if (j >= kLen || key !== keys[j]) { homogeneous = false; break; }
+            const rt = valueType(row[key]);
             const ct = types[j]!;
             if (rt !== ct) {
               if ((ct === T_I32 || ct === T_F64) && (rt === T_I32 || rt === T_F64)) {
@@ -922,8 +923,9 @@ function writeArray(value: readonly unknown[]): void { // NOSONAR: hot-path stat
                 break;
               }
             }
+            j++;
           }
-          if (!homogeneous) break;
+          if (!homogeneous || j !== kLen) { homogeneous = false; break; }
         }
       if (homogeneous) {
         ensure(1);
@@ -1005,7 +1007,8 @@ function promoteOrHitLayout(
     touchShape(shape);
     return;
   }
-  const keys = Object.keys(value);
+  const keys: string[] = [];
+  for (const key in value) keys.push(key);
   const types: number[] = [];
   let p = 0;
   while (p < hp - 1) {
@@ -1162,21 +1165,29 @@ function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: strin
   if (first === null || first === undefined || typeof first !== 'object' || Array.isArray(first)) {
     throw new TypeError('encodeSimpleMany() expects plain objects');
   }
-  const keys = Object.keys(first);
+  const keys: string[] = [];
+  const types: number[] = [];
+  const firstProto = (first as { __proto__?: unknown }).__proto__; // NOSONAR: fast prototype guard in hot path
+  const firstOwnOnly = firstProto !== Object.prototype && firstProto !== undefined;
+  for (const key in first) {
+    if (firstOwnOnly && !Object.hasOwn(first, key)) continue;
+    keys.push(key);
+    types.push(valueType(first[key]));
+  }
   const kLen = keys.length;
-  const types = new Array<number>(kLen);
-  for (let i = 0; i < kLen; i++) types[i] = valueType(first[keys[i]!]);
   const rLen = rows.length;
   for (let r = 1; r < rLen; r++) {
     const row = rows[r];
     if (row === null || row === undefined || typeof row !== 'object' || Array.isArray(row)) {
       throw new TypeError('encodeSimpleMany() expects plain objects');
     }
-    const actual = Object.keys(row);
-    if (actual.length !== kLen) return null;
-    for (let i = 0; i < kLen; i++) {
-      if (actual[i] !== keys[i]) return null;
-      const type = valueType(row[keys[i]!]);
+    const rowProto = (row as { __proto__?: unknown }).__proto__; // NOSONAR: fast prototype guard in hot path
+    const rowOwnOnly = rowProto !== Object.prototype && rowProto !== undefined;
+    let i = 0;
+    for (const key in row) {
+      if (rowOwnOnly && !Object.hasOwn(row, key)) continue;
+      if (i >= kLen || key !== keys[i]) return null;
+      const type = valueType(row[key]);
       const current = types[i]!;
       if (current !== type) {
         if ((current === T_I32 || current === T_F64) && (type === T_I32 || type === T_F64)) {
@@ -1185,7 +1196,9 @@ function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: strin
           return null;
         }
       }
+      i++;
     }
+    if (i !== kLen) return null;
   }
   return { keys, types };
 }
