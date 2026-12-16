@@ -4,9 +4,9 @@ import type { Writer } from './writer.js';
 export const utf8Encoder = new TextEncoder();
 export const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-/** Writes a varuint byte length followed by the UTF-8 bytes of `value`. */
+/** Writes a varuint byte length followed by UTF-8 bytes directly into the writer buffer. */
 export function writeUtf8String(value: string, writer: Writer): void {
-  writer.writeUtf8(value);
+  writer.utf8String(value);
 }
 
 /** Reads a varuint byte length followed by UTF-8 bytes. */
