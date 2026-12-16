@@ -2,19 +2,11 @@ import { BinaryCodecError } from './errors.js';
 import type { Reader } from './reader.js';
 import type { Writer } from './writer.js';
 
-export const utf8Encoder = new TextEncoder();
 export const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
-// Reused encode target so writing a string does not allocate a fresh Uint8Array.
-let scratch = new Uint8Array(256);
-
-/** Writes a varuint byte length followed by the UTF-8 bytes of `value`. */
+/** Writes a varuint byte length followed by UTF-8 bytes directly into the writer buffer. */
 export function writeUtf8String(value: string, writer: Writer): void {
-  const maxBytes = value.length * 3;
-  if (maxBytes > scratch.length) scratch = new Uint8Array(Math.max(maxBytes, scratch.length * 2));
-  const { written } = utf8Encoder.encodeInto(value, scratch);
-  writer.varuint(written);
-  writer.bytes(scratch.subarray(0, written));
+  writer.utf8String(value);
 }
 
 /** Reads a varuint byte length followed by UTF-8 bytes. */
