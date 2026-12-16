@@ -7,6 +7,8 @@ export const FORMAT_VERSION = 1;
 export const FLAG_OMIT_FIELD_NAMES = 0x01;
 export const enum BodyMode { Object = 0, Tuples = 1, Columns = 2, TypedColumns = 3 }
 
+const headerEncoder = new TextEncoder();
+
 export interface FrameHeader {
   mode: BodyMode;
   schemaVersion: number;
@@ -14,8 +16,6 @@ export interface FrameHeader {
   omitFieldNames: boolean;
   schemaHash: number;
 }
-
-const encoder = new TextEncoder();
 
 /** Deterministic 32-bit FNV-1a fingerprint of ordered field names. */
 export function schemaFingerprint(fields: readonly string[]): number {
@@ -33,6 +33,9 @@ export function schemaFingerprint(fields: readonly string[]): number {
 
 // Header bytes are cached per (field layout, mode, schemaVersion, omitFieldNames).
 const headerWriteCache = new WeakMap<readonly string[], Map<number, Uint8Array>>();
+let lastWriteFields: readonly string[] | null = null;
+let lastWriteKey = -1;
+let lastWriteBytes: Uint8Array | null = null;
 
 function encodeHeader(
   mode: BodyMode,
@@ -50,13 +53,37 @@ function encodeHeader(
     writer.u32(schemaFingerprint(fields));
   } else {
     writer.varuint(fields.length);
-    for (const field of fields) {
-      const bytes = encoder.encode(field);
-      writer.varuint(bytes.length);
-      writer.bytes(bytes);
+    for (let i = 0; i < fields.length; i++) {
+      writer.writeUtf8(fields[i]!);
     }
   }
   return new Uint8Array(writer.finish());
+}
+
+export function getHeaderBytes(
+  mode: BodyMode,
+  schemaVersion: number,
+  fields: readonly string[],
+  omitFieldNames = false,
+): Uint8Array {
+  if (!Number.isInteger(schemaVersion) || schemaVersion < 0 || schemaVersion > 0xffff) {
+    throw new BinaryCodecError('Schema version must be uint16');
+  }
+  const key = (mode & 0x0f) | (omitFieldNames ? 0x10 : 0) | (schemaVersion * 32);
+  if (fields === lastWriteFields && key === lastWriteKey && lastWriteBytes !== null) {
+    return lastWriteBytes;
+  }
+  let cached = headerWriteCache.get(fields);
+  if (!cached) { cached = new Map(); headerWriteCache.set(fields, cached); }
+  let bytes = cached.get(key);
+  if (!bytes) {
+    bytes = encodeHeader(mode, schemaVersion, fields, omitFieldNames);
+    cached.set(key, bytes);
+  }
+  lastWriteFields = fields;
+  lastWriteKey = key;
+  lastWriteBytes = bytes;
+  return bytes;
 }
 
 export function writeHeader(
@@ -66,25 +93,21 @@ export function writeHeader(
   fields: readonly string[],
   omitFieldNames = false,
 ): void {
-  if (!Number.isInteger(schemaVersion) || schemaVersion < 0 || schemaVersion > 0xffff) {
-    throw new BinaryCodecError('Schema version must be uint16');
-  }
-  let cached = headerWriteCache.get(fields);
-  if (!cached) { cached = new Map(); headerWriteCache.set(fields, cached); }
-  const key = (mode & 0x0f) | (omitFieldNames ? 0x10 : 0) | (schemaVersion * 32);
-  let bytes = cached.get(key);
-  if (!bytes) {
-    bytes = encodeHeader(mode, schemaVersion, fields, omitFieldNames);
-    cached.set(key, bytes);
-  }
-  writer.bytes(bytes);
+  writer.bytes(getHeaderBytes(mode, schemaVersion, fields, omitFieldNames));
 }
 
 interface CachedReadHeader { bytes: Uint8Array; header: FrameHeader; maxFieldNameBytes: number; }
 const MAX_CACHED_READ_HEADERS = 16;
 const headerReadCache: CachedReadHeader[] = [];
+const EMPTY_FIELDS: string[] = Object.freeze([]) as unknown as string[];
+const lastCompactBytes = new Uint8Array(11);
+let lastCompactHeader: FrameHeader | null = null;
 
 export function readHeader(reader: Reader): FrameHeader {
+  if (lastCompactHeader !== null && reader.matchesNext(lastCompactBytes)) {
+    reader.skip(11);
+    return lastCompactHeader;
+  }
   for (let i = 0; i < headerReadCache.length; i++) {
     const entry = headerReadCache[i]!;
     if (reader.matchesNext(entry.bytes)) {
@@ -119,7 +142,10 @@ export function readHeader(reader: Reader): FrameHeader {
 
   if (omitFieldNames) {
     const schemaHash = reader.u32();
-    return { mode, schemaVersion, fields: [], omitFieldNames: true, schemaHash };
+    const header: FrameHeader = { mode, schemaVersion, fields: EMPTY_FIELDS, omitFieldNames: true, schemaHash };
+    lastCompactBytes.set(reader.viewAt(startPosition, 11));
+    lastCompactHeader = header;
+    return header;
   }
 
   const fieldCount = reader.varuint();
@@ -130,7 +156,7 @@ export function readHeader(reader: Reader): FrameHeader {
   for (let i = 0; i < fieldCount; i++) {
     const field = reader.readKeyString('Field name too long', 'Invalid UTF-8 field name');
     fields[i] = field;
-    const nameBytes = encoder.encode(field).byteLength;
+    const nameBytes = headerEncoder.encode(field).byteLength;
     if (nameBytes > maxFieldNameBytes) maxFieldNameBytes = nameBytes;
   }
   if (new Set(fields).size !== fields.length) throw new BinaryCodecError('Duplicate field names in header');
