@@ -44,14 +44,21 @@ const ITERATIONS = Math.max(1, Number(process.env.BENCH_ITERATIONS ?? 1000));
 const ROUNDS = Math.max(1, Number(process.env.BENCH_ROUNDS ?? 5));
 const ITERATIONS_PER_ROUND = Math.max(1, Math.floor(ITERATIONS / ROUNDS));
 
+let benchmarkSink;
 function measure(name, fn, unitsPerOp = 1) {
-  // Warm up each specific benchmark.
-  for (let i = 0; i < 200; i++) fn();
+  // Time-based warmup so generated encoders/decoders reach optimized V8 tiers
+  // before timing (a fixed 200 calls severely under-measures single-frame paths).
+  const warmStart = performance.now();
+  do {
+    benchmarkSink = fn();
+  } while (performance.now() - warmStart < 100);
   const samples = [];
   let operations = 0;
   for (let round = 0; round < ROUNDS; round++) {
     const start = performance.now();
-    for (let i = 0; i < ITERATIONS_PER_ROUND; i++) fn();
+    let result;
+    for (let i = 0; i < ITERATIONS_PER_ROUND; i++) result = fn();
+    benchmarkSink = result;
     const elapsed = performance.now() - start;
     samples.push((ITERATIONS_PER_ROUND * unitsPerOp) / (elapsed / 1000));
     operations += ITERATIONS_PER_ROUND;
