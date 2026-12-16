@@ -1,9 +1,7 @@
 import { BinaryCodecError } from './errors.js';
-import { BodyMode, getHeaderBytes, readHeader, writeHeader, type FrameHeader } from './format.js';
 import { defaultDecodeLimits, Reader, type DecodeLimits } from './reader.js';
-import { defineSchema, inferFields, type ObjectSchema } from './schema.js';
-import { compileFastBufferEncoder, planForFields, planForSchema, type FastBufferEncoder, type FastObjectEncoder, type LayoutPlan } from './plan.js';
-import { writeComplexValue, writeValuesArray } from './values.js';
+import { defineSchema, type ObjectSchema } from './schema.js';
+import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from './simple.js';
 import { Writer } from './writer.js';
 
 export { BinaryCodecError, defineSchema, type ObjectSchema, type DecodeLimits, defaultDecodeLimits };
@@ -15,52 +13,11 @@ export interface EncodeOptions<T extends object> {
 }
 export interface EncodeManyOptions<T extends object> extends EncodeOptions<T> { mode?: CollectionMode; }
 
-function createReader(input: ArrayBuffer | Uint8Array, limits?: Partial<DecodeLimits>): Reader {
-  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  return new Reader(bytes, limits ? { ...defaultDecodeLimits, ...limits } : defaultDecodeLimits);
+interface ValidatableOptions {
+  readonly schema?: { readonly version: number };
+  readonly schemaVersion?: number;
+  readonly omitFieldNames?: boolean;
 }
-
-const writerPool: Writer[] = [];
-const MAX_POOLED_WRITER_CAPACITY = 1 << 20;
-let cachedWriter: Writer | null = new Writer();
-
-const SLAB_SIZE = 8192;
-const SLAB_MAX_POOLED = SLAB_SIZE >> 1;
-const SLAB_MIN_HEADROOM = 512;
-let slab = new Uint8Array(SLAB_SIZE);
-let slabDv: DataView | null = null;
-let slabPos = 0;
-let fastBusy = false;
-
-function copyToSlab(src: Uint8Array): Uint8Array {
-  const len = src.byteLength;
-  if (len === 0) return new Uint8Array(0);
-  if (fastBusy || len > SLAB_MAX_POOLED) return src.slice();
-  if (slabPos + len > SLAB_SIZE) {
-    slab = new Uint8Array(SLAB_SIZE);
-    slabDv = null;
-    slabPos = 0;
-  }
-  const start = slabPos;
-  const out = slab.subarray(start, start + len);
-  slabPos = (start + len + 7) & ~7;
-  out.set(src);
-  return out;
-}
-
-interface SchemaFastEntry {
-  full: FastBufferEncoder | null | undefined;
-  omit: FastBufferEncoder | null | undefined;
-  fullCalls: number;
-  omitCalls: number;
-  fullVersion: number;
-  omitVersion: number;
-}
-const schemaFastCache = new WeakMap<object, SchemaFastEntry>();
-let lastSchemaFastKey: object | null = null;
-let lastSchemaFastOmit = false;
-let lastSchemaFastVersion = -1;
-let lastSchemaFastFn: FastBufferEncoder | null = null;
 
 function assertSchemaVersion(version: number): void {
   if (!Number.isInteger(version) || version < 0 || version > 0xffff) {
@@ -68,323 +25,223 @@ function assertSchemaVersion(version: number): void {
   }
 }
 
-let lastFrameEncoder: FastObjectEncoder | null = null;
-let lastPlainFastFn: FastBufferEncoder | null = null;
-let lastFrameMisses = 0;
-let prevFrameHash = 0;
-
-function acquireWriter(): Writer {
-  return writerPool.pop() ?? new Writer();
+function validateEncodeOptions(options?: ValidatableOptions): void {
+  if (options === undefined) return;
+  if (options.schema !== undefined) assertSchemaVersion(options.schema.version);
+  if (options.schemaVersion !== undefined) assertSchemaVersion(options.schemaVersion);
+  if (options.omitFieldNames === true) {
+    throw new BinaryCodecError('omitFieldNames is not supported by the simple format');
+  }
 }
 
-function getSchemaFastEncoder(schema: ObjectSchema<object>, omitFieldNames: boolean, fields: readonly string[]): FastBufferEncoder | null {
-  assertSchemaVersion(schema.version);
-  if (schema === lastSchemaFastKey && omitFieldNames === lastSchemaFastOmit &&
-      lastSchemaFastVersion === schema.version && lastSchemaFastFn !== null) {
-    return lastSchemaFastFn;
+function validateManyOptions(options?: ValidatableOptions & { readonly mode?: CollectionMode }): void {
+  validateEncodeOptions(options);
+  if (options?.mode !== undefined && options.mode !== 'tuples' && options.mode !== 'columns') {
+    throw new BinaryCodecError(`Unknown collection mode: ${String(options.mode)}`);
   }
-  let entry = schemaFastCache.get(schema);
-  if (!entry) {
-    entry = {
-      full: undefined, omit: undefined, fullCalls: 0, omitCalls: 0,
-      fullVersion: -1, omitVersion: -1,
-    };
-    schemaFastCache.set(schema, entry);
-  }
-  if (omitFieldNames) {
-    if (entry.omitVersion !== schema.version) {
-      entry.omit = undefined;
-      entry.omitCalls = 0;
-      entry.omitVersion = schema.version;
-    }
-    if (entry.omit === undefined) {
-      if (++entry.omitCalls < 2) return null;
-      const header = getHeaderBytes(BodyMode.Object, schema.version, fields, true);
-      entry.omit = compileFastBufferEncoder(fields, header);
-    }
-    if (entry.omit !== null) {
-      lastSchemaFastKey = schema;
-      lastSchemaFastOmit = true;
-      lastSchemaFastVersion = schema.version;
-      lastSchemaFastFn = entry.omit;
-    }
-    return entry.omit;
-  }
-  if (entry.fullVersion !== schema.version) {
-    entry.full = undefined;
-    entry.fullCalls = 0;
-    entry.fullVersion = schema.version;
-  }
-  if (entry.full === undefined) {
-    if (++entry.fullCalls < 2) return null;
-    const header = getHeaderBytes(BodyMode.Object, schema.version, fields, false);
-    entry.full = compileFastBufferEncoder(fields, header);
-  }
-  if (entry.full !== null) {
-    lastSchemaFastKey = schema;
-    lastSchemaFastOmit = false;
-    lastSchemaFastVersion = schema.version;
-    lastSchemaFastFn = entry.full;
-  }
-  return entry.full;
 }
 
-function writeSingleObject<T extends object>(value: T, writer: Writer, options?: EncodeOptions<T>): void {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new BinaryCodecError('encode() expects a non-null object');
+const T_BOOL = 1;
+const T_I32 = 2;
+const T_F64 = 3;
+const T_STR = 4;
+const T_OBJECT = 5;
+const T_ARRAY = 6;
+
+function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<DecodeLimits>, many: boolean): void {
+  const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const l: DecodeLimits = { ...defaultDecodeLimits, ...limits };
+  if (!Number.isSafeInteger(l.maxBytes) || l.maxBytes < 0) {
+    throw new BinaryCodecError('Invalid maxBytes limit');
   }
-  if (options !== undefined) {
-    const omitFieldNames = options.omitFieldNames === true;
-    if (omitFieldNames && !options.schema) {
-      throw new BinaryCodecError('omitFieldNames requires an explicit schema');
+  if (u8.byteLength > l.maxBytes) throw new BinaryCodecError('Input exceeds maxBytes');
+  const len = u8.byteLength;
+  let pos = 0;
+
+  const need = (n: number): void => {
+    if (pos + n > len) throw new BinaryCodecError('Truncated payload');
+  };
+
+  function readCount(): number {
+    need(4);
+    const count = (u8[pos]! | (u8[pos + 1]! << 8) | (u8[pos + 2]! << 16) | (u8[pos + 3]! << 24)) >>> 0;
+    pos += 4;
+    if (count > l.maxCollectionLength) throw new BinaryCodecError('Collection length exceeds limit');
+    return count;
+  }
+
+  function scanHeader(): number[] {
+    const types: number[] = [];
+    for (;;) {
+      need(1);
+      const type = u8[pos++]!;
+      if (type === 0) break;
+      if (type > T_ARRAY) throw new BinaryCodecError(`Unknown field type: ${type}`);
+      const nameStart = pos;
+      while (pos < len && u8[pos] !== 0) pos++;
+      if (pos >= len) throw new BinaryCodecError('Unterminated field name');
+      if (pos - nameStart > l.maxStringBytes) {
+        throw new BinaryCodecError('String too long (maxStringBytes)');
+      }
+      pos++;
+      types.push(type);
+      if (types.length > l.maxFields) throw new BinaryCodecError('Too many fields (maxFields)');
+      if (types.length > l.maxCollectionLength) {
+        throw new BinaryCodecError('Collection length exceeds limit');
+      }
     }
-    const schema = options.schema;
-    if (schema) {
-      assertSchemaVersion(schema.version);
-      const plan = planForSchema(schema);
-      const fast = getSchemaFastEncoder(schema as ObjectSchema<object>, omitFieldNames, plan.fields);
-      if (fast !== null && writer._writeRaw(value as Record<string, unknown>, fast)) return;
-      const extra = plan.firstExtraKey(value as Record<string, unknown>);
-      if (extra !== null) throw new BinaryCodecError(`Object has field not present in schema: ${extra}`);
-      writeHeader(writer, BodyMode.Object, schema.version, plan.fields, omitFieldNames);
-      plan.encodeRow(value as Record<string, unknown>, writer);
+    return types;
+  }
+
+  function scanValue(type: number, depth: number): void {
+    if (type === T_BOOL) { need(1); pos += 1; return; }
+    if (type === T_I32) { need(4); pos += 4; return; }
+    if (type === T_F64) { need(8); pos += 8; return; }
+    if (type === T_STR) {
+      need(2);
+      const n = u8[pos]! | (u8[pos + 1]! << 8);
+      pos += 2;
+      if (n > l.maxStringBytes) throw new BinaryCodecError('String too long (maxStringBytes)');
+      need(n);
+      pos += n;
       return;
     }
+    if (type === T_OBJECT) { scanObject(depth); return; }
+    if (type === T_ARRAY) { scanArray(depth); return; }
+    throw new BinaryCodecError(`Unknown value type: ${type}`);
   }
 
-  const proto = Object.getPrototypeOf(value);
-  if (proto === Object.prototype || proto === null) {
-    const schemaVersion = options?.schemaVersion ?? 1;
-    assertSchemaVersion(schemaVersion);
-    const obj = value as Record<string, unknown>;
-    if (schemaVersion === 1) {
-      if (lastPlainFastFn !== null && writer._writeRaw(obj, lastPlainFastFn)) {
-        lastFrameMisses = 0;
-        return;
-      }
-      if (lastFrameEncoder !== null) {
-        if (lastFrameEncoder(obj, writer, 0)) {
-          lastFrameMisses = 0;
-          return;
-        }
-        if (++lastFrameMisses >= 2) {
-          lastFrameEncoder = null;
-          lastPlainFastFn = null;
-        }
-      } else if (lastPlainFastFn !== null && ++lastFrameMisses >= 2) {
-        lastPlainFastFn = null;
-      }
-    }
-    const hash = writer.writeFrameObject(schemaVersion, BodyMode.Object, obj, writeComplexValue);
-    if (schemaVersion === 1) {
-      if (hash === prevFrameHash) {
-        const plan = planForFields(Object.keys(obj));
-        const enc = plan.encodeFrame;
-        if (enc !== null) {
-          lastFrameEncoder = enc;
-          lastPlainFastFn = plan.fastFrame;
-          lastFrameMisses = 0;
-        }
-      } else {
-        prevFrameHash = hash;
-      }
-    }
-    return;
+  function scanObject(depth: number): void {
+    if (depth > l.maxDepth) throw new BinaryCodecError('Maximum depth exceeded (maxDepth)');
+    const types = scanHeader();
+    for (let i = 0; i < types.length; i++) scanValue(types[i]!, depth + 1);
   }
-  const keys = Object.keys(value);
-  const vals = Object.values(value);
-  writer.writeFrameAndKeys(options?.schemaVersion ?? 1, BodyMode.Object, keys);
-  writeValuesArray(vals, writer, 0);
+
+  function scanPrimitiveArray(type: number, count: number): void {
+    if (type === T_BOOL) { need(count); pos += count; return; }
+    if (type === T_I32) { need(count * 4); pos += count * 4; return; }
+    if (type === T_F64) { need(count * 8); pos += count * 8; return; }
+    if (type === T_STR) {
+      for (let i = 0; i < count; i++) {
+        need(2);
+        const n = u8[pos]! | (u8[pos + 1]! << 8);
+        pos += 2;
+        if (n > l.maxStringBytes) throw new BinaryCodecError('String too long (maxStringBytes)');
+        need(n);
+        pos += n;
+      }
+      return;
+    }
+    throw new BinaryCodecError(`Unknown primitive array type: ${type}`);
+  }
+
+  function scanArray(depth: number): void {
+    if (depth > l.maxDepth) throw new BinaryCodecError('Maximum depth exceeded (maxDepth)');
+    need(1);
+    const kind = u8[pos++]!;
+    if (kind === 3) {
+      need(1);
+      const type = u8[pos++]!;
+      if (type < T_BOOL || type > T_STR) throw new BinaryCodecError(`Unknown primitive array type: ${type}`);
+      const count = readCount();
+      scanPrimitiveArray(type, count);
+      return;
+    }
+    if (kind === 1) {
+      const types = scanHeader();
+      const count = readCount();
+      for (let r = 0; r < count; r++) {
+        for (let i = 0; i < types.length; i++) scanValue(types[i]!, depth + 1);
+      }
+      return;
+    }
+    const count = readCount();
+    if (kind === 2) {
+      for (let i = 0; i < count; i++) scanObject(depth + 1);
+      return;
+    }
+    if (kind === 0) {
+      for (let i = 0; i < count; i++) {
+        need(1);
+        scanValue(u8[pos++]!, depth + 1);
+      }
+      return;
+    }
+    throw new BinaryCodecError(`Unknown array kind: ${kind}`);
+  }
+
+  if (many && len >= 2 && u8[0] === 0 && u8[1] === 0xfe) {
+    pos = 2;
+    scanArray(0);
+  } else if (many) {
+    const types = scanHeader();
+    const count = readCount();
+    for (let r = 0; r < count; r++) {
+      for (let i = 0; i < types.length; i++) scanValue(types[i]!, 1);
+    }
+  } else {
+    scanObject(0);
+  }
+  if (pos !== len) throw new BinaryCodecError('Unexpected trailing bytes');
+}
+
+function assertSchemaMatches(decoded: Record<string, unknown>, schema?: ObjectSchema<object>): void {
+  if (schema === undefined) return;
+  const keys = Object.keys(decoded);
+  if (keys.length !== schema.fields.length) {
+    throw new BinaryCodecError('Frame schema does not match supplied schema');
+  }
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i] !== schema.fields[i]) {
+      throw new BinaryCodecError('Frame schema does not match supplied schema');
+    }
+  }
+}
+
+function asRecord(value: object): Record<string, unknown> {
+  return value as Record<string, unknown>;
 }
 
 /** Encodes a single object into a caller-owned Writer and returns a zero-copy view. */
 export function encodeTo<T extends object>(value: T, writer: Writer, options?: EncodeOptions<T>): Uint8Array {
-  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    if (options === undefined) {
-      if (lastPlainFastFn !== null) {
-        const proto = Object.getPrototypeOf(value);
-        if ((proto === Object.prototype || proto === null) && writer._writeRaw(value as Record<string, unknown>, lastPlainFastFn)) {
-          lastFrameMisses = 0;
-          return writer.writtenBytes();
-        }
-      }
-    } else if (options.schema !== undefined) {
-      assertSchemaVersion(options.schema.version);
-      if (lastSchemaFastFn !== null
-          && options.schema === lastSchemaFastKey
-          && options.schema.version === lastSchemaFastVersion
-          && (options.omitFieldNames === true) === lastSchemaFastOmit
-          && writer._writeRaw(value as Record<string, unknown>, lastSchemaFastFn)) {
-        return writer.writtenBytes();
-      }
-    }
-  }
-  writeSingleObject(value, writer, options);
+  validateEncodeOptions(options);
+  writer.bytes(encodeSimple(asRecord(value)));
   return writer.writtenBytes();
 }
 
-/**
- * Encodes a single object into an independent, retainable `Uint8Array`.
- * Small frames may share an internal rolling slab (`byteOffset` may be non-zero);
- * call `bytes.slice().buffer` if you need a standalone transferable `ArrayBuffer`.
- */
+const SLAB_SIZE = 8192;
+let slab = new Uint8Array(SLAB_SIZE);
+let slabPos = 0;
+
+function copyToSlab(view: Uint8Array): Uint8Array {
+  const len = view.byteLength;
+  if (len === 0) return new Uint8Array(0);
+  if (len > SLAB_SIZE) return view.slice();
+  if (slabPos + len > SLAB_SIZE) {
+    slab = new Uint8Array(SLAB_SIZE);
+    slabPos = 0;
+  }
+  const start = slabPos;
+  slab.set(view, start);
+  slabPos = (start + len + 7) & ~7;
+  return slab.subarray(start, start + len);
+}
+
+/** Encodes a single object with the simple schema-header format into an independent Uint8Array view. */
 export function encode<T extends object>(value: T, options?: EncodeOptions<T>): Uint8Array {
-  if (!fastBusy && value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    let fn: FastBufferEncoder | null = null;
-    if (options === undefined) {
-      if (lastPlainFastFn !== null) {
-        const proto = Object.getPrototypeOf(value);
-        if (proto === Object.prototype || proto === null) fn = lastPlainFastFn;
-      }
-    } else if (options.schema !== undefined) {
-      assertSchemaVersion(options.schema.version);
-      if (lastSchemaFastFn !== null
-          && options.schema === lastSchemaFastKey
-          && options.schema.version === lastSchemaFastVersion
-          && (options.omitFieldNames === true) === lastSchemaFastOmit) {
-        fn = lastSchemaFastFn;
-      }
-    }
-    if (fn !== null) {
-      if (SLAB_SIZE - slabPos < SLAB_MIN_HEADROOM) {
-        slab = new Uint8Array(SLAB_SIZE);
-        slabDv = null;
-        slabPos = 0;
-      }
-      const curSlab = slab;
-      const start = slabPos;
-      const dv = slabDv ?? (slabDv = new DataView(curSlab.buffer));
-      fastBusy = true;
-      try {
-        const end = fn(value as Record<string, unknown>, curSlab, start, dv, SLAB_SIZE, 0);
-        if (end > start) {
-          slabPos = (end + 7) & ~7;
-          return curSlab.subarray(start, end);
-        }
-      } finally {
-        fastBusy = false;
-      }
-    }
-  }
-  const writer = cachedWriter ?? acquireWriter();
-  cachedWriter = null;
-  try {
-    writeSingleObject(value, writer, options);
-    return copyToSlab(writer.writtenBytes());
-  } finally {
-    writer.reset();
-    if (cachedWriter === null && writer.capacity <= MAX_POOLED_WRITER_CAPACITY) {
-      cachedWriter = writer;
-    } else if (writerPool.length < 4 && writer.capacity <= MAX_POOLED_WRITER_CAPACITY) {
-      writerPool.push(writer);
-    }
-  }
+  validateEncodeOptions(options);
+  return copyToSlab(encodeSimple(asRecord(value)));
 }
 
-function assertSchemaMatches(header: FrameHeader, schema: { version: number }, plan: LayoutPlan): void {
-  if (header.schemaVersion !== schema.version) {
-    throw new BinaryCodecError('Frame schema does not match supplied schema');
-  }
-  if (header.omitFieldNames) {
-    if (header.schemaHash !== plan.schemaHash) {
-      throw new BinaryCodecError('Frame schema does not match supplied schema');
-    }
-    return;
-  }
-  const headerFields = header.fields;
-  const planFields = plan.fields;
-  if (headerFields.length !== planFields.length) {
-    throw new BinaryCodecError('Frame schema does not match supplied schema');
-  }
-  for (let i = 0; i < headerFields.length; i++) {
-    if (headerFields[i] !== planFields[i]) {
-      throw new BinaryCodecError('Frame schema does not match supplied schema');
-    }
-  }
-}
-
+/** Decodes a single object from the simple schema-header format. */
 export function decode<T extends object = Record<string, unknown>>(
   input: ArrayBuffer | Uint8Array,
   options?: { limits?: Partial<DecodeLimits>; schema?: ObjectSchema<T> },
 ): T {
-  const reader = createReader(input, options?.limits);
-  const header = readHeader(reader);
-  if (header.mode !== BodyMode.Object) throw new BinaryCodecError('Frame does not contain a single object');
-  const schema = options?.schema;
-  if (header.omitFieldNames && !schema) {
-    throw new BinaryCodecError('Cannot decode frame with omitted field names without a schema');
-  }
-
-  const plan = schema ? planForSchema(schema) : planForFields(header.fields);
-  if (schema) assertSchemaMatches(header, schema, plan);
-
-  const result = plan.createRow(reader);
-  reader.assertFinished();
+  if (options?.limits !== undefined) applyDecodeLimits(input, options.limits, false);
+  const result = decodeSimple(input);
+  assertSchemaMatches(result, options?.schema as ObjectSchema<object> | undefined);
   return result as T;
-}
-
-function validateCollectionRows(values: readonly unknown[], plan: LayoutPlan): void {
-  for (let i = 0; i < values.length; i++) {
-    const value = values[i];
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-      throw new BinaryCodecError('encodeMany() expects objects');
-    }
-    if (plan.firstExtraKey(value as Record<string, unknown>) !== null) {
-      throw new BinaryCodecError('Collection contains a field outside the selected layout');
-    }
-  }
-}
-
-function writeCollection<T extends object>(
-  values: readonly T[],
-  writer: Writer,
-  options?: EncodeManyOptions<T>,
-): void {
-  const mode = options?.mode ?? 'tuples';
-  if (mode !== 'tuples' && mode !== 'columns') throw new BinaryCodecError(`Unknown collection mode: ${String(mode)}`);
-  const omitFieldNames = options?.omitFieldNames === true;
-  if (omitFieldNames && !options?.schema) {
-    throw new BinaryCodecError('omitFieldNames requires an explicit schema');
-  }
-
-  const schema = options?.schema;
-  const first = values[0];
-  const inferredFields = schema ? undefined : (first ? inferFields(first) : []);
-  const plan = schema ? planForSchema(schema) : planForFields(inferredFields!);
-  const useTypedColumns = mode === 'columns' && values.length >= 4;
-  const bodyMode = mode === 'tuples'
-    ? BodyMode.Tuples
-    : (useTypedColumns ? BodyMode.TypedColumns : BodyMode.Columns);
-  const schemaVersion = schema?.version ?? options?.schemaVersion ?? 1;
-
-  if (schema) {
-    writeHeader(writer, bodyMode, schemaVersion, plan.fields, omitFieldNames);
-  } else {
-    writer.writeFrameAndKeys(schemaVersion, bodyMode, plan.fields);
-  }
-  writer.varuint(values.length);
-
-  if (mode === 'tuples') {
-    const fastRow = values.length >= 4 ? plan.fastRow : null;
-    for (let i = 0; i < values.length; i++) {
-      const value = values[i];
-      if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-        throw new BinaryCodecError('encodeMany() expects objects');
-      }
-      if (fastRow !== null && writer._writeRaw(value as Record<string, unknown>, fastRow)) continue;
-      if (plan.firstExtraKey(value as Record<string, unknown>) !== null) {
-        throw new BinaryCodecError('Collection contains a field outside the selected layout');
-      }
-      plan.encodeRow(value as Record<string, unknown>, writer);
-    }
-  } else {
-    validateCollectionRows(values, plan);
-    if (useTypedColumns) {
-      plan.encodeTypedColumns(values as readonly Record<string, unknown>[], writer);
-    } else {
-      plan.encodeColumns(values as readonly Record<string, unknown>[], writer);
-    }
-  }
 }
 
 /** Encodes a collection into a caller-owned Writer and returns a zero-copy view. */
@@ -393,51 +250,28 @@ export function encodeManyTo<T extends object>(
   writer: Writer,
   options?: EncodeManyOptions<T>,
 ): Uint8Array {
-  writeCollection(values, writer, options);
+  validateManyOptions(options);
+  writer.bytes(encodeSimpleMany(values as readonly Record<string, unknown>[]));
   return writer.writtenBytes();
 }
 
+/** Encodes a collection with the simple schema-header format into an exact-sized ArrayBuffer. */
 export function encodeMany<T extends object>(values: readonly T[], options?: EncodeManyOptions<T>): ArrayBuffer {
-  const writer = cachedWriter ?? acquireWriter();
-  cachedWriter = null;
-  try {
-    writeCollection(values, writer, options);
-    return writer.finish();
-  } finally {
-    writer.reset();
-    if (cachedWriter === null && writer.capacity <= MAX_POOLED_WRITER_CAPACITY) {
-      cachedWriter = writer;
-    } else if (writerPool.length < 4 && writer.capacity <= MAX_POOLED_WRITER_CAPACITY) {
-      writerPool.push(writer);
-    }
-  }
+  validateManyOptions(options);
+  const copy = encodeSimpleMany(values as readonly Record<string, unknown>[]).slice();
+  return copy.buffer as ArrayBuffer;
 }
 
+/** Decodes a collection from the simple schema-header format. */
 export function decodeMany<T extends object = Record<string, unknown>>(
   input: ArrayBuffer | Uint8Array,
   options: { limits?: Partial<DecodeLimits>; schema?: ObjectSchema<T> } = {},
 ): T[] {
-  const reader = createReader(input, options.limits);
-  const header = readHeader(reader);
-  if (header.mode === BodyMode.Object) throw new BinaryCodecError('Frame contains a single object, not a collection');
-  if (header.omitFieldNames && !options.schema) {
-    throw new BinaryCodecError('Cannot decode frame with omitted field names without a schema');
+  if (options.limits !== undefined) applyDecodeLimits(input, options.limits, true);
+  const rows = decodeSimpleMany(input);
+  if (rows.length > 0) {
+    assertSchemaMatches(rows[0]!, options.schema as ObjectSchema<object> | undefined);
   }
-
-  const count = reader.collectionLength(reader.varuint(), 1);
-  const plan = options.schema ? planForSchema(options.schema) : planForFields(header.fields);
-  if (options.schema) assertSchemaMatches(header, options.schema, plan);
-
-  let rows: Record<string, unknown>[];
-  if (header.mode === BodyMode.Tuples) {
-    rows = new Array<Record<string, unknown>>(count);
-    for (let i = 0; i < count; i++) rows[i] = plan.createRow(reader);
-  } else if (header.mode === BodyMode.TypedColumns) {
-    rows = plan.decodeTypedColumns(reader, count);
-  } else {
-    rows = plan.decodeColumns(reader, count);
-  }
-  reader.assertFinished();
   return rows as T[];
 }
 
