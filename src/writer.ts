@@ -225,58 +225,6 @@ export class Writer {
     this.offset = offset;
   }
 
-  /** Write a length-prefixed UTF-8 string directly into the writer buffer. */
-  utf8String(value: string): void {
-    let byteLength = 0;
-    for (let i = 0; i < value.length; i++) {
-      const code = value.charCodeAt(i);
-      if (code <= 0x7f) byteLength++;
-      else if (code <= 0x7ff) byteLength += 2;
-      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-        const next = value.charCodeAt(i + 1);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          byteLength += 4;
-          i++;
-        } else byteLength += 3;
-      } else byteLength += 3;
-    }
-
-    this.reserve(varuintSize(byteLength) + byteLength);
-    this.varuint(byteLength);
-
-    for (let i = 0; i < value.length; i++) {
-      let code = value.charCodeAt(i);
-      if (code <= 0x7f) {
-        this.data[this.offset++] = code;
-      } else if (code <= 0x7ff) {
-        this.data[this.offset++] = 0xc0 | (code >> 6);
-        this.data[this.offset++] = 0x80 | (code & 0x3f);
-      } else if (code >= 0xd800 && code <= 0xdbff) {
-        const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          i++;
-          code = 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00);
-          this.data[this.offset++] = 0xf0 | (code >> 18);
-          this.data[this.offset++] = 0x80 | ((code >> 12) & 0x3f);
-          this.data[this.offset++] = 0x80 | ((code >> 6) & 0x3f);
-          this.data[this.offset++] = 0x80 | (code & 0x3f);
-        } else {
-          this.data[this.offset++] = 0xef;
-          this.data[this.offset++] = 0xbf;
-          this.data[this.offset++] = 0xbd;
-        }
-      } else if (code >= 0xdc00 && code <= 0xdfff) {
-        this.data[this.offset++] = 0xef;
-        this.data[this.offset++] = 0xbf;
-        this.data[this.offset++] = 0xbd;
-      } else {
-        this.data[this.offset++] = 0xe0 | (code >> 12);
-        this.data[this.offset++] = 0x80 | ((code >> 6) & 0x3f);
-        this.data[this.offset++] = 0x80 | (code & 0x3f);
-      }
-    }
-  }
-
   /** Writes bytes without taking ownership of or retaining the source view. */
   bytes(value: Uint8Array): void {
     const length = value.byteLength;
@@ -844,9 +792,32 @@ export class Writer {
         return;
       }
     }
-    const encoded = utf8Encoder.encode(value);
-    this.varuint(encoded.byteLength);
-    this.bytes(encoded);
+    // Large strings: size exactly, reserve the final frame space, then let
+    // the native encoder write directly into the writer's backing buffer.
+    // This avoids the temporary Uint8Array returned by encode().
+    let byteLength = 0;
+    for (let i = 0; i < len; i++) {
+      const code = value.charCodeAt(i);
+      if (code <= 0x7f) byteLength++;
+      else if (code <= 0x7ff) byteLength += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < len) {
+        const next = value.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          byteLength += 4;
+          i++;
+        } else byteLength += 3;
+      } else byteLength += 3;
+    }
+
+    const prefixSize = varuintSize(byteLength);
+    this.reserve(prefixSize + byteLength);
+    this.varuint(byteLength);
+    const offset = this.offset;
+    const written = HAS_UTF8_WRITE
+      ? this.getNodeBuf().utf8Write(value, offset)
+      : utf8Encoder.encodeInto(value, this.data.subarray(offset)).written;
+    if (written !== byteLength) throw new BinaryCodecError('UTF-8 byte length mismatch');
+    this.offset = offset + written;
   }
 
   /** Unsigned LEB128, restricted to JavaScript's exact integer range. */
