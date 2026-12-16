@@ -240,6 +240,7 @@ interface Shape {
   readonly header: Uint8Array;
   readonly composite: boolean;
   encode: GeneratedEncoder | null;
+  encodeNested: GeneratedEncoder | null;
   encodeMany: GeneratedManyEncoder | null;
   encodeManyValidated: GeneratedManyEncoder | null;
   uses: number;
@@ -247,6 +248,7 @@ interface Shape {
 
 const shapeCache = new Map<string, Shape>();
 let lastEncodeFn: GeneratedEncoder | null = null;
+let lastNestedEncodeFn: GeneratedEncoder | null = null;
 let lastManyShape: Shape | null = null;
 let coldMissStreak = 0;
 
@@ -435,6 +437,7 @@ function buildShape(keys: readonly string[], types: readonly number[], prebuiltH
       header: prebuiltHeader,
       composite,
       encode: null,
+      encodeNested: null,
       encodeMany: null,
       encodeManyValidated: null,
       uses: 0,
@@ -458,6 +461,7 @@ function buildShape(keys: readonly string[], types: readonly number[], prebuiltH
     header: headerScratch.slice(0, length),
     composite,
     encode: null,
+    encodeNested: null,
     encodeMany: null,
     encodeManyValidated: null,
     uses: 0,
@@ -488,8 +492,8 @@ function getCachedShape(keys: readonly string[], types: readonly number[], prebu
 
 function touchShape(shape: Shape): void {
   shape.uses++;
-  if (shape.uses === 2 && shape.encode === null && !shape.composite) {
-    shape.encode = compileEncoder(shape);
+  if (shape.uses >= 2 && shape.encode === null) {
+    shape.encode = compileEncoder(shape, false);
   }
   if (shape.encode !== null) {
     lastEncodeFn = shape.encode;
@@ -520,23 +524,24 @@ function fieldKey(name: string): string {
     .split(String.fromCharCode(0x2029)).join(backslash + 'u2029');
 }
 
-function buildHeaderWriteCode(header: Uint8Array): string {
+function buildHeaderWriteCode(header: Uint8Array, relative = false): string {
   const len = header.byteLength;
-  if (len > 128) return '  buf.set(header, 0);';
+  const off = relative ? 'p + ' : '';
+  if (len > 128) return relative ? '  buf.set(header, p);' : '  buf.set(header, 0);';
   const lines: string[] = [];
   let i = 0;
   while (i + 4 <= len) {
     const word = (header[i]! | (header[i + 1]! << 8) | (header[i + 2]! << 16) | (header[i + 3]! << 24)) >>> 0;
-    lines.push(`  dv.setUint32(${i}, ${word}, true);`);
+    lines.push(`  dv.setUint32(${off}${i}, ${word}, true);`);
     i += 4;
   }
   if (i + 2 <= len) {
     const half = header[i]! | (header[i + 1]! << 8);
-    lines.push(`  dv.setUint16(${i}, ${half}, true);`);
+    lines.push(`  dv.setUint16(${off}${i}, ${half}, true);`);
     i += 2;
   }
   if (i < len) {
-    lines.push(`  buf[${i}] = ${header[i]!};`);
+    lines.push(`  buf[${off}${i}] = ${header[i]!};`);
   }
   return lines.join('\n');
 }
@@ -566,7 +571,7 @@ function buildFieldCode(keys: readonly string[], types: readonly number[], valid
   const minBytes = new Array<number>(n);
   for (let i = 0; i < n; i++) {
     const t = types[i]!;
-    minBytes[i] = t === T_BOOL ? 1 : t === T_I32 ? 4 : t === T_F64 ? 8 : 2;
+    minBytes[i] = t === T_BOOL || t === T_OBJECT ? 1 : t === T_I32 ? 4 : t === T_F64 ? 8 : t === T_ARRAY ? 5 : 2;
   }
   const tailMinBytes = new Array<number>(n);
   let runningMin = 0;
@@ -574,28 +579,40 @@ function buildFieldCode(keys: readonly string[], types: readonly number[], valid
     tailMinBytes[i] = runningMin;
     runningMin += minBytes[i]!;
   }
+  let seenComposite = false;
   const fields: string[] = new Array<string>(n);
   for (let i = 0; i < n; i++) {
     const type = types[i]!;
     const prop = `o[${fieldKey(keys[i]!)}]`;
+    const ensureAfter = (need: number): string => seenComposite
+      ? `  if (p + ${need} > buf.byteLength) { grow(p, p + ${need}); buf = state.buf; dv = state.dv; }\n`
+      : '';
     if (type === T_BOOL) {
       fixedBytes += 1;
       fields[i] = validate
-        ? `  v = ${prop};\n  if (typeof v !== "boolean") return false;\n  buf[p++] = v ? 1 : 0;`
-        : `  buf[p++] = ${prop} ? 1 : 0;`;
+        ? `  v = ${prop};\n  if (typeof v !== "boolean") return false;\n${ensureAfter(1)}  buf[p++] = v ? 1 : 0;`
+        : `${ensureAfter(1)}  buf[p++] = ${prop} ? 1 : 0;`;
     } else if (type === T_I32) {
       fixedBytes += 4;
       fields[i] = validate
-        ? `  v = ${prop};\n  if (typeof v !== "number" || (v | 0) !== v || (v === 0 && 1 / v < 0)) return false;\n  dv.setInt32(p, v, true); p += 4;`
-        : `  dv.setInt32(p, ${prop}, true); p += 4;`;
+        ? `  v = ${prop};\n  if (typeof v !== "number" || (v | 0) !== v || (v === 0 && 1 / v < 0)) return false;\n${ensureAfter(4)}  dv.setInt32(p, v, true); p += 4;`
+        : `${ensureAfter(4)}  dv.setInt32(p, ${prop}, true); p += 4;`;
     } else if (type === T_F64) {
       fixedBytes += 8;
       fields[i] = validate
-        ? `  v = ${prop};\n  if (typeof v !== "number") return false;\n  dv.setFloat64(p, v, true); p += 8;`
-        : `  dv.setFloat64(p, ${prop}, true); p += 8;`;
+        ? `  v = ${prop};\n  if (typeof v !== "number") return false;\n${ensureAfter(8)}  dv.setFloat64(p, v, true); p += 8;`
+        : `${ensureAfter(8)}  dv.setFloat64(p, ${prop}, true); p += 8;`;
+    } else if (type === T_OBJECT) {
+      fixedBytes += 1;
+      seenComposite = true;
+      fields[i] = `  v = ${prop};\n  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;\n  state.pos = p;\n  writeObjectFast(v);\n  buf = state.buf; dv = state.dv; p = state.pos;`;
+    } else if (type === T_ARRAY) {
+      fixedBytes += 5;
+      seenComposite = true;
+      fields[i] = `  v = ${prop};\n  if (!Array.isArray(v)) return false;\n  state.pos = p;\n  writeArray(v);\n  buf = state.buf; dv = state.dv; p = state.pos;`;
     } else {
       stringCount++;
-      const tail = tailMinBytes[i]!;
+      const tail = seenComposite ? 0 : tailMinBytes[i]!;
       const body = `  {
     const s = v;
     const len = s.length;
@@ -625,28 +642,29 @@ function buildFieldCode(keys: readonly string[], types: readonly number[], valid
   return { code: fields.join('\n'), fixedBytes, stringCount };
 }
 
-function compileEncoder(shape: Shape): GeneratedEncoder | null {
+function compileEncoder(shape: Shape, nested = false): GeneratedEncoder | null {
   const { keys, types, header } = shape;
-  if (shape.composite) return null;
+  if (nested && shape.composite) return null;
   const { code: fields, fixedBytes, stringCount } = buildFieldCode(keys, types, true);
   const minTotal = header.byteLength + fixedBytes + stringCount * 2;
   const keyCheck = buildKeyCheckCode(keys, '  ');
-  const headerWrite = buildHeaderWriteCode(header);
+  const headerWrite = buildHeaderWriteCode(header, nested);
+  const startInit = nested
+    ? `  let p = state.pos;\n  if (p + ${minTotal} > buf.byteLength) { grow(p, p + ${minTotal}); buf = state.buf; dv = state.dv; }\n${headerWrite}\n  p += ${header.byteLength};`
+    : `  if (${minTotal} > buf.byteLength) { grow(0, ${minTotal}); buf = state.buf; dv = state.dv; }\n${headerWrite}\n  let p = ${header.byteLength};`;
   const source = `"use strict"; return function encode(o) {
 ${keyCheck}
   let buf = state.buf;
   let dv = state.dv;
-  if (${minTotal} > buf.byteLength) { grow(0, ${minTotal}); buf = state.buf; dv = state.dv; }
-${headerWrite}
-  let p = ${header.byteLength};
+${startInit}
   let v;
 ${fields}
   state.pos = p;
   return true;
 };`;
   try {
-    return new Function('state', 'grow', 'writeStrUtf8', 'throwStrLen', 'header', 'keys', source)( // NOSONAR: field names are escaped
-      state, grow, writeStrUtf8, throwStrLen, header, keys,
+    return new Function('state', 'grow', 'writeStrUtf8', 'throwStrLen', 'header', 'keys', 'writeObjectFast', 'writeArray', source)( // NOSONAR: field names are escaped
+      state, grow, writeStrUtf8, throwStrLen, header, keys, writeObjectFast, writeArray,
     ) as GeneratedEncoder;
   } catch {
     return null;
@@ -718,10 +736,24 @@ function writeObjectPayload(value: Record<string, unknown>, keys: readonly strin
   for (let i = 0; i < keys.length; i++) writeValue(value[keys[i]!], types[i]!);
 }
 
-function writeObject(value: Record<string, unknown>): void {
+function writeObjectFast(value: Record<string, unknown>): void {
+  const fn = lastNestedEncodeFn;
+  if (fn !== null && fn(value)) return;
   const schema = inferObjectSchema(value);
-  writeRaw(getCachedShape(schema.keys, schema.types).header);
+  const shape = getCachedShape(schema.keys, schema.types);
+  if (!shape.composite) {
+    shape.uses++;
+    if (shape.uses >= 2 && shape.encodeNested === null) {
+      shape.encodeNested = compileEncoder(shape, true);
+    }
+    if (shape.encodeNested !== null) lastNestedEncodeFn = shape.encodeNested;
+  }
+  writeRaw(shape.header);
   writeObjectPayload(value, schema.keys, schema.types);
+}
+
+function writeObject(value: Record<string, unknown>): void {
+  writeObjectFast(value);
 }
 
 function writeArray(value: readonly unknown[]): void {
@@ -754,6 +786,12 @@ function writeArray(value: readonly unknown[]): void {
         state.buf[state.pos++] = commonType;
         state.dv.setUint32(state.pos, len, true);
         state.pos += 4;
+        if (commonType === T_STR) {
+          let p = state.pos;
+          for (let i = 0; i < len; i++) p = writeStr(value[i] as string, p, 0);
+          state.pos = p;
+          return;
+        }
         for (let i = 0; i < len; i++) writeValue(value[i], commonType);
         return;
       }
@@ -842,7 +880,11 @@ function writeNonAsciiKey(key: string, startChar: number, buf: Uint8Array, hp: n
 
 function encodeSimpleGeneric(value: Record<string, unknown>): Uint8Array {
   state.pos = 0;
-  writeObject(value);
+  const schema = inferObjectSchema(value);
+  const shape = getCachedShape(schema.keys, schema.types);
+  touchShape(shape);
+  writeRaw(shape.header);
+  writeObjectPayload(value, schema.keys, schema.types);
   return state.buf.subarray(0, state.pos);
 }
 
@@ -907,7 +949,10 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array {
       if ((num | 0) === num && (num !== 0 || 1 / num > 0)) {
         type = T_I32;
         if (pp + 4 > pcap) { growPayload(pp, pp + 4); pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength; }
-        pdv.setInt32(pp, num, true);
+        pbuf[pp] = num;
+        pbuf[pp + 1] = num >>> 8;
+        pbuf[pp + 2] = num >>> 16;
+        pbuf[pp + 3] = num >>> 24;
         pp += 4;
       } else {
         type = T_F64;
@@ -947,12 +992,13 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array {
     }
 
     const kl = key.length;
-    if (hp + 3 + kl * 3 > cap) { grow(hp, hp + 3 + kl * 3); buf = state.buf; cap = buf.byteLength; }
+    if (hp + 2 + kl > cap) { grow(hp, hp + 2 + kl); buf = state.buf; cap = buf.byteLength; }
     buf[hp++] = type;
     hash = ((hash << 5) - hash + type) | 0;
     for (let j = 0; j < kl; j++) {
       const c = key.charCodeAt(j);
       if (((c - 1) >>> 0) >= 0x7f) {
+        if (hp + 2 + (kl - j) * 3 > cap) { grow(hp, hp + 2 + (kl - j) * 3); buf = state.buf; cap = buf.byteLength; }
         hp = writeNonAsciiKey(key, j, buf, hp);
         for (; j < kl; j++) hash = ((hash << 5) - hash + key.charCodeAt(j)) | 0;
         break;
@@ -1163,39 +1209,43 @@ function readI32At(u8: Uint8Array, p: number): number {
   return u8[p]! | (u8[p + 1]! << 8) | (u8[p + 2]! << 16) | (u8[p + 3]! << 24);
 }
 
-let readPos = 0;
+type CheckedDecoder = (u8: Uint8Array) => Record<string, unknown> | null;
+type CheckedManyDecoder = (u8: Uint8Array) => Record<string, unknown>[] | null;
+
+const decState: { pos: number; lastNested: CheckedDecoder | null } = { pos: 0, lastNested: null };
+const nestedDecoderCache = new Map<string, CheckedDecoder>();
 
 function readU32Cursor(u8: Uint8Array): number {
-  const p = readPos;
+  const p = decState.pos;
   if (p + 4 > u8.byteLength) throw new Error('Truncated uint32');
-  readPos = p + 4;
+  decState.pos = p + 4;
   return (u8[p]! | (u8[p + 1]! << 8) | (u8[p + 2]! << 16) | (u8[p + 3]! << 24)) >>> 0;
 }
 
 function readPrimitive(u8: Uint8Array, type: number): unknown {
-  const p = readPos;
+  const p = decState.pos;
   const len = u8.byteLength;
   if (type === T_STR) {
     if (p + 2 > len) throw new Error('Truncated string length');
     const n = u8[p]! | (u8[p + 1]! << 8);
     const start = p + 2;
     if (n > len - start) throw new Error('Truncated string');
-    readPos = start + n;
+    decState.pos = start + n;
     return readStr(u8, start, n);
   }
   if (type === T_I32) {
     if (p + 4 > len) throw new Error('Truncated int32');
-    readPos = p + 4;
+    decState.pos = p + 4;
     return readI32At(u8, p);
   }
   if (type === T_F64) {
     if (p + 8 > len) throw new Error('Truncated float64');
-    readPos = p + 8;
+    decState.pos = p + 8;
     return readF64At(u8, p);
   }
   if (type === T_BOOL) {
     if (p + 1 > len) throw new Error('Truncated boolean');
-    readPos = p + 1;
+    decState.pos = p + 1;
     return u8[p] === 1;
   }
   throw new Error(`Unknown value type: ${type}`);
@@ -1223,31 +1273,94 @@ function readObjectFields(u8: Uint8Array, fields: readonly HeaderField[]): Recor
 }
 
 function readObjectAt(u8: Uint8Array): Record<string, unknown> {
-  const rawEnd = scanHeader(u8, readPos);
+  const rawEnd = scanHeader(u8, decState.pos);
   const end = rawEnd < 0 ? -rawEnd : rawEnd;
-  const fields = parseHeaderCached(u8, readPos, end);
-  readPos = end;
+  const fields = parseHeaderCached(u8, decState.pos, end);
+  decState.pos = end;
   return readObjectFields(u8, fields);
 }
 
-function readArrayAt(u8: Uint8Array): unknown[] {
-  if (readPos >= u8.byteLength) throw new Error('Truncated array kind');
-  const kind = u8[readPos++]!;
-  if (kind === 3) {
-    if (readPos >= u8.byteLength) throw new Error('Truncated primitive array type');
-    const type = u8[readPos++]!;
-    if (type < T_BOOL || type > T_STR) throw new Error(`Unknown primitive array type: ${type}`);
-    const count = readU32Cursor(u8);
-    if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
-    const out: unknown[] = new Array(count);
-    for (let i = 0; i < count; i++) out[i] = readPrimitive(u8, type);
+function readObjectAtCached(u8: Uint8Array): Record<string, unknown> {
+  const start = decState.pos;
+  const rawEnd = scanHeader(u8, start);
+  if (rawEnd < 0) {
+    const end = -rawEnd;
+    const fields = parseHeaderCached(u8, start, end);
+    decState.pos = end;
+    const out = readObjectFields(u8, fields);
+    decState.lastNested = null;
     return out;
   }
+  const key = headerKey(u8, start, rawEnd);
+  let decoder = nestedDecoderCache.get(key);
+  if (decoder === undefined) {
+    const header = u8.slice(start, rawEnd);
+    const fields = parseHeaderCached(u8, start, rawEnd);
+    decoder = compileDecoder(header, fields, header.byteLength, true);
+    if (nestedDecoderCache.size >= MAX_CACHED_DECODERS) {
+      const oldest = nestedDecoderCache.keys().next().value;
+      if (oldest !== undefined) nestedDecoderCache.delete(oldest);
+    }
+    nestedDecoderCache.set(key, decoder);
+  }
+  decState.lastNested = decoder;
+  return decoder(u8)!;
+}
+
+function readArrayAt(u8: Uint8Array): unknown[] {
+  let p = decState.pos;
+  const len = u8.byteLength;
+  if (p >= len) throw new Error('Truncated array kind');
+  const kind = u8[p++]!;
+  if (kind === 3) {
+    if (p >= len) throw new Error('Truncated primitive array type');
+    const type = u8[p++]!;
+    if (type < T_BOOL || type > T_STR) throw new Error(`Unknown primitive array type: ${type}`);
+    if (p + 4 > len) throw new Error('Truncated uint32');
+    const count = (u8[p]! | (u8[p + 1]! << 8) | (u8[p + 2]! << 16) | (u8[p + 3]! << 24)) >>> 0;
+    p += 4;
+    if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+    const rem = len - p;
+    if (type === T_STR) {
+      if (count * 2 > rem) throw new Error('Truncated string length');
+      const out = new Array<string>(count);
+      for (let i = 0; i < count; i++) {
+        if (p + 2 > len) throw new Error('Truncated string length');
+        const n = u8[p]! | (u8[p + 1]! << 8);
+        p += 2;
+        if (n > len - p) throw new Error('Truncated string');
+        out[i] = readStr(u8, p, n);
+        p += n;
+      }
+      decState.pos = p;
+      return out;
+    }
+    if (type === T_I32) {
+      if (count * 4 > rem) throw new Error('Truncated int32');
+      const out = new Array<number>(count);
+      for (let i = 0; i < count; i++, p += 4) out[i] = readI32At(u8, p);
+      decState.pos = p;
+      return out;
+    }
+    if (type === T_F64) {
+      if (count * 8 > rem) throw new Error('Truncated float64');
+      const out = new Array<number>(count);
+      for (let i = 0; i < count; i++, p += 8) out[i] = readF64At(u8, p);
+      decState.pos = p;
+      return out;
+    }
+    if (count > rem) throw new Error('Truncated boolean');
+    const out = new Array<boolean>(count);
+    for (let i = 0; i < count; i++) out[i] = u8[p++] === 1;
+    decState.pos = p;
+    return out;
+  }
+  decState.pos = p;
   if (kind === 1) {
-    const rawEnd = scanHeader(u8, readPos);
+    const rawEnd = scanHeader(u8, p);
     const end = rawEnd < 0 ? -rawEnd : rawEnd;
-    const fields = parseHeaderCached(u8, readPos, end);
-    readPos = end;
+    const fields = parseHeaderCached(u8, p, end);
+    decState.pos = end;
     const count = readU32Cursor(u8);
     if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
     const out: unknown[] = new Array(count);
@@ -1258,11 +1371,11 @@ function readArrayAt(u8: Uint8Array): unknown[] {
   if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
   const out: unknown[] = new Array(count);
   if (kind === 2) {
-    for (let i = 0; i < count; i++) out[i] = readObjectAt(u8);
+    for (let i = 0; i < count; i++) out[i] = readObjectAtCached(u8);
   } else if (kind === 0) {
     for (let i = 0; i < count; i++) {
-      if (readPos >= u8.byteLength) throw new Error('Truncated array element type');
-      const type = u8[readPos++]!;
+      if (decState.pos >= len) throw new Error('Truncated array element type');
+      const type = u8[decState.pos++]!;
       out[i] = type === T_OBJECT ? readObjectAt(u8)
         : type === T_ARRAY ? readArrayAt(u8)
           : readPrimitive(u8, type);
@@ -1274,14 +1387,11 @@ function readArrayAt(u8: Uint8Array): unknown[] {
 }
 
 function decodeRecursive(u8: Uint8Array): Record<string, unknown> {
-  readPos = 0;
+  decState.pos = 0;
   const value = readObjectAt(u8);
-  if (readPos !== u8.byteLength) throwTrailing();
+  if (decState.pos !== u8.byteLength) throwTrailing();
   return value;
 }
-
-type CheckedDecoder = (u8: Uint8Array) => Record<string, unknown> | null;
-type CheckedManyDecoder = (u8: Uint8Array) => Record<string, unknown>[] | null;
 
 function matchesHeader(u8: Uint8Array, header: Uint8Array): boolean {
   const n = header.byteLength;
@@ -1292,34 +1402,45 @@ function matchesHeader(u8: Uint8Array, header: Uint8Array): boolean {
   return true;
 }
 
-function buildHeaderCheckExpr(header: Uint8Array): string {
+function matchesHeaderAt(u8: Uint8Array, offset: number, header: Uint8Array): boolean {
+  const n = header.byteLength;
+  if (u8.byteLength - offset < n) return false;
+  for (let i = 0; i < n; i++) {
+    if (u8[offset + i] !== header[i]) return false;
+  }
+  return true;
+}
+
+function buildHeaderCheckExpr(header: Uint8Array, relative = false): string {
   const len = header.byteLength;
-  const parts: string[] = [`len < ${len}`];
+  const parts: string[] = [relative ? `len - p < ${len}` : `len < ${len}`];
   if (len <= 128) {
+    const at = (idx: number): string => (relative ? (idx === 0 ? 'p' : `p + ${idx}`) : String(idx));
     let i = 0;
     while (i + 4 <= len) {
       const word = header[i]! | (header[i + 1]! << 8) | (header[i + 2]! << 16) | (header[i + 3]! << 24);
-      parts.push(`(u8[${i}] | (u8[${i + 1}] << 8) | (u8[${i + 2}] << 16) | (u8[${i + 3}] << 24)) !== ${word}`);
+      parts.push(`(u8[${at(i)}] | (u8[${at(i + 1)}] << 8) | (u8[${at(i + 2)}] << 16) | (u8[${at(i + 3)}] << 24)) !== ${word}`);
       i += 4;
     }
     while (i < len) {
-      parts.push(`u8[${i}] !== ${header[i]!}`);
+      parts.push(`u8[${at(i)}] !== ${header[i]!}`);
       i++;
     }
   } else {
-    parts.push('!matchesHeader(u8, header)');
+    parts.push(relative ? '!matchesHeaderAt(u8, p, header)' : '!matchesHeader(u8, header)');
   }
   return parts.join(' || ');
 }
 
-function minRowInfo(fields: readonly HeaderField[]): {
-  minRow: number; stringCount: number; hasNumeric: boolean; tailMin: number[];
+function minRowInfo(fields: readonly HeaderField[], allowComposite = false): {
+  minRow: number; stringCount: number; hasNumeric: boolean; hasComposite: boolean; tailMin: number[];
 } {
   const n = fields.length;
   const tailMin = new Array<number>(n);
   let minRow = 0;
   let stringCount = 0;
   let hasNumeric = false;
+  let hasComposite = false;
   for (let i = n - 1; i >= 0; i--) {
     tailMin[i] = minRow;
     const type = fields[i]!.type;
@@ -1327,15 +1448,18 @@ function minRowInfo(fields: readonly HeaderField[]): {
     else if (type === T_I32) { minRow += 4; hasNumeric = true; }
     else if (type === T_F64) { minRow += 8; hasNumeric = true; }
     else if (type === T_STR) { minRow += 2; stringCount++; }
+    else if (allowComposite && type === T_OBJECT) { minRow += 1; hasComposite = true; }
+    else if (allowComposite && type === T_ARRAY) { minRow += 5; hasComposite = true; }
     else throw new Error(`Unknown field type: ${type}`);
   }
-  return { minRow, stringCount, hasNumeric, tailMin };
+  return { minRow, stringCount, hasNumeric, hasComposite, tailMin };
 }
 
 function decoderProperties(
   fields: readonly HeaderField[], tailMin: readonly number[], limitVar: string, useDataView: boolean,
-): string {
+): { properties: string; nestedSlots: number } {
   const lines = new Array<string>(fields.length);
+  let nestedSlots = 0;
   for (let i = 0; i < fields.length; i++) {
     const { type, name } = fields[i]!;
     const key = name === '__proto__' ? `[${fieldKey(name)}]` : fieldKey(name);
@@ -1353,23 +1477,33 @@ function decoderProperties(
       const tail = tailMin[i]!;
       const bound = tail === 0 ? `n > ${limitVar} - p` : `n + ${tail} > ${limitVar} - p`;
       lines[i] = `${key}: (n = u8[p] | (u8[p + 1] << 8), p += 2, ${bound} ? throwTruncated() : (q = p, p += n, readStr(u8, q, n)))`;
+    } else if (type === T_OBJECT) {
+      const slot = nestedSlots++;
+      const tail = tailMin[i]!;
+      const tailCheck = tail === 0 ? 'v' : `${limitVar} - p < ${tail} ? throwTruncated() : v`;
+      lines[i] = `${key}: (decState.pos = p, (v = nd${slot} !== null ? nd${slot}(u8) : null) === null && (v = readObjectAtCached(u8), nd${slot} = decState.lastNested), p = decState.pos, ${tailCheck})`;
+    } else if (type === T_ARRAY) {
+      const tail = tailMin[i]!;
+      const tailCheck = tail === 0 ? 'v' : `${limitVar} - p < ${tail} ? throwTruncated() : v`;
+      lines[i] = `${key}: (decState.pos = p, v = readArrayAt(u8), p = decState.pos, ${tailCheck})`;
     } else {
       throw new Error(`Unknown field type: ${type}`);
     }
   }
-  return lines.join(',\n');
+  return { properties: lines.join(',\n'), nestedSlots };
 }
 
 function compileClosureDecoder(
-  header: Uint8Array, fields: readonly HeaderField[], start: number, minRow: number, tailMin: readonly number[],
+  header: Uint8Array, fields: readonly HeaderField[], start: number, minRow: number, tailMin: readonly number[], nested: boolean,
 ): CheckedDecoder {
   const minTotal = start + minRow;
   return (u8) => {
     const len = u8.byteLength;
-    if (!matchesHeader(u8, header)) return null;
-    if (len < minTotal) throwTruncated();
+    const base = nested ? decState.pos : 0;
+    if (nested ? !matchesHeaderAt(u8, base, header) : !matchesHeader(u8, header)) return null;
+    if (len - base < minTotal) throwTruncated();
     const out: Record<string, unknown> = {};
-    let p = start;
+    let p = base + start;
     for (let i = 0; i < fields.length; i++) {
       const { type, name } = fields[i]!;
       let value: unknown;
@@ -1390,39 +1524,67 @@ function compileClosureDecoder(
       }
       defineDecoded(out, name, value);
     }
-    if (p !== len) throwTrailing();
+    if (nested) {
+      decState.pos = p;
+    } else if (p !== len) {
+      throwTrailing();
+    }
     return out;
   };
 }
 
-function compileDecoder(header: Uint8Array, fields: readonly HeaderField[], start: number): CheckedDecoder {
-  const { minRow, stringCount, tailMin } = minRowInfo(fields);
+function compileDecoder(header: Uint8Array, fields: readonly HeaderField[], start: number, nested = false): CheckedDecoder {
+  const { minRow, stringCount, hasComposite, tailMin } = minRowInfo(fields, !nested);
   const minTotal = start + minRow;
-  const checkHeader = buildHeaderCheckExpr(header);
-  const properties = decoderProperties(fields, tailMin, 'len', false);
-  const boundsCheck = stringCount === 0
-    ? `  if (len !== ${minTotal}) { if (len < ${minTotal}) throwTruncated(); throwTrailing(); }`
-    : `  if (len < ${minTotal}) throwTruncated();`;
-  const endCheck = stringCount === 0 ? '' : '  if (p !== len) throwTrailing();';
-  const source = `"use strict"; return function decode(u8) {
+  const checkHeader = buildHeaderCheckExpr(header, nested);
+  const { properties, nestedSlots } = decoderProperties(fields, tailMin, 'len', false);
+  const hasVariable = stringCount > 0 || hasComposite;
+  const slotDecls = nestedSlots > 0
+    ? `${Array.from({ length: nestedSlots }, (_, i) => `let nd${i} = null;`).join('\n')}\n`
+    : '';
+  const vDecl = hasComposite ? '  let v;\n' : '';
+  const source = nested
+    ? `"use strict"; return function decodeNested(u8) {
   const len = u8.byteLength;
+  let p = decState.pos;
   if (${checkHeader}) return null;
-${boundsCheck}
-  let p = ${start};
+  if (len - p < ${minTotal}) throwTruncated();
+  p += ${start};
   let n = 0;
   let q = 0;
   const out = {
 ${properties}
   };
-${endCheck}
+  decState.pos = p;
+  return out;
+};`
+    : `"use strict";
+${slotDecls}return function decode(u8) {
+  const len = u8.byteLength;
+  if (${checkHeader}) return null;
+${hasVariable
+    ? `  if (len < ${minTotal}) throwTruncated();`
+    : `  if (len !== ${minTotal}) { if (len < ${minTotal}) throwTruncated(); throwTrailing(); }`}
+  let p = ${start};
+  let n = 0;
+  let q = 0;
+${vDecl}  const out = {
+${properties}
+  };
+${hasVariable ? '  if (p !== len) throwTrailing();' : ''}
   return out;
 };`;
   try {
     return new Function( // NOSONAR: field names are escaped
-      'readStr', 'readF64At', 'matchesHeader', 'header', 'throwTruncated', 'throwTrailing', source,
-    )(readStr, readF64At, matchesHeader, header, throwTruncated, throwTrailing) as CheckedDecoder;
+      'readStr', 'readF64At', 'matchesHeader', 'matchesHeaderAt', 'header',
+      'throwTruncated', 'throwTrailing', 'decState', 'readObjectAtCached', 'readArrayAt', source,
+    )(
+      readStr, readF64At, matchesHeader, matchesHeaderAt, header,
+      throwTruncated, throwTrailing, decState, readObjectAtCached, readArrayAt,
+    ) as CheckedDecoder;
   } catch {
-    return compileClosureDecoder(header, fields, start, minRow, tailMin);
+    if (hasComposite) return (u8) => (matchesHeader(u8, header) ? decodeRecursive(u8) : null);
+    return compileClosureDecoder(header, fields, start, minRow, tailMin, nested);
   }
 }
 
@@ -1473,9 +1635,9 @@ function compileClosureManyDecoder(
 }
 
 function compileManyDecoder(header: Uint8Array, fields: readonly HeaderField[], start: number): CheckedManyDecoder {
-  const { minRow, stringCount, hasNumeric, tailMin } = minRowInfo(fields);
+  const { minRow, stringCount, hasNumeric, tailMin } = minRowInfo(fields, false);
   const checkHeader = buildHeaderCheckExpr(header);
-  const properties = decoderProperties(fields, tailMin, 'rowLimit', hasNumeric);
+  const { properties } = decoderProperties(fields, tailMin, 'rowLimit', hasNumeric);
   const countCheck = stringCount === 0
     ? `  if (${minRow} > 0 && count > Math.floor((len - p) / ${minRow})) throw new Error('Collection length exceeds remaining input');\n  if (len - p !== count * ${minRow}) throwTrailing();`
     : `  if (${minRow} > 0 && count > Math.floor((len - p) / ${minRow})) throw new Error('Collection length exceeds remaining input');`;
@@ -1520,14 +1682,14 @@ const decoderCache = new Map<string, CheckedDecoder>();
 let lastDecoder: CheckedDecoder | null = null;
 
 function decodeSimpleSlow(u8: Uint8Array): Record<string, unknown> {
-  const end = scanHeader(u8, 0);
-  if (end < 0) return decodeRecursive(u8);
+  const rawEnd = scanHeader(u8, 0);
+  const end = rawEnd < 0 ? -rawEnd : rawEnd;
   const key = headerKey(u8, 0, end);
   let decoder = decoderCache.get(key);
   if (decoder === undefined) {
     const header = u8.slice(0, end);
     const fields = parseHeader(u8, 0, end);
-    decoder = compileDecoder(header, fields, end);
+    decoder = compileDecoder(header, fields, end, false);
     if (decoderCache.size >= MAX_CACHED_DECODERS) {
       const oldest = decoderCache.keys().next().value;
       if (oldest !== undefined) decoderCache.delete(oldest);
@@ -1573,9 +1735,9 @@ function decodeSimpleManySlow(u8: Uint8Array): Record<string, unknown>[] {
 export function decodeSimpleMany(input: Uint8Array | ArrayBuffer): Record<string, unknown>[] {
   const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (u8.byteLength >= 2 && u8[0] === 0 && u8[1] === 0xfe) {
-    readPos = 2;
+    decState.pos = 2;
     const out = readArrayAt(u8);
-    if (readPos !== u8.byteLength) throwTrailing();
+    if (decState.pos !== u8.byteLength) throwTrailing();
     for (let i = 0; i < out.length; i++) {
       const item = out[i];
       if (item === null || typeof item !== 'object' || Array.isArray(item)) {
