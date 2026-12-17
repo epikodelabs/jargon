@@ -113,7 +113,7 @@ const config = {
     enabled: true,
     minVersion: '1.2',
     ciphers: ['TLS_AES_256_GCM_SHA384', 'TLS_CHACHA20_POLY1305_SHA256', 'TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256'],
-    certificate: null,
+    verifyClient: false,
   },
   routes: ROUTE_NAMES.map((route, index) => ({
     path: `/api/v${int(1, 3)}/${route}${index > 3 ? '/:id' : ''}`,
@@ -180,7 +180,6 @@ const workloads = [
     variants: [
       { label: 'object (inferred)', kind: 'single' },
       { label: 'object (schema)', kind: 'single', schema: userSchema },
-      { label: 'object (schema, omit names)', kind: 'single', schema: userSchema, omitFieldNames: true },
     ],
   },
   {
@@ -192,7 +191,6 @@ const workloads = [
       { label: 'tuples (schema)', kind: 'collection', mode: 'tuples', schema: userRecordSchema },
       { label: 'columns (schema)', kind: 'collection', mode: 'columns', schema: userRecordSchema },
       { label: 'tuples (inferred)', kind: 'collection', mode: 'tuples' },
-      { label: 'tuples (schema, omit names)', kind: 'collection', mode: 'tuples', schema: userRecordSchema, omitFieldNames: true },
     ],
   },
   {
@@ -217,7 +215,7 @@ const workloads = [
   },
   {
     name: 'nested-config',
-    description: 'single nested object: objects, arrays, nulls, booleans',
+    description: 'single nested object: objects, arrays, strings, booleans',
     data: config,
     probe: (result) => result.routes.length + result.version,
     variants: [{ label: 'object (inferred)', kind: 'single' }],

@@ -9,7 +9,7 @@
 //   4. decodeMany validates every row against a supplied schema, not just rows[0]
 
 import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from '../src/simple.js';
-import { decodeMany } from '../src/index.js';
+import { decode, decodeMany, defineSchema, encode, encodeMany, encodeManyTo, encodeTo, Writer } from '../src/index.js';
 
 function withProtoPollution<T>(key: string, value: unknown, fn: () => T): T {
   Object.defineProperty(Object.prototype, key, {
@@ -49,6 +49,33 @@ describe('compiled encoder pollution safety', () => {
     expect(decoded.length).toBe(1);
     expect(Object.hasOwn(decoded[0]!, 'b')).toBe(false);
     expect(decoded[0]!.a).toBe(5);
+  });
+
+  it('does not embed inherited properties from custom prototypes on compiled encodeSimple', () => {
+    encodeSimple({ a: 1, b: 2 });
+    encodeSimple({ a: 3, b: 4 });
+    const custom = Object.create({ b: 99 }) as Record<string, unknown>;
+    custom.a = 5;
+    const decoded = decodeSimple(encodeSimple(custom));
+    expect(Object.keys(decoded)).toEqual(['a']);
+    expect(decoded.a).toBe(5);
+  });
+
+  it('does not embed inherited properties from custom prototypes in flat or composite collections', () => {
+    encodeSimpleMany([{ a: 1, b: 2 }, { a: 3, b: 4 }]);
+    encodeSimpleMany([{ a: 5, b: 6 }, { a: 7, b: 8 }]);
+    const custom = Object.create({ b: 99 }) as Record<string, unknown>;
+    custom.a = 5;
+    const flatDecoded = decodeSimpleMany(encodeSimpleMany([custom]));
+    expect(flatDecoded).toEqual([{ a: 5 }]);
+
+    const compRows = [{ a: 1, tags: ['x'] }, { a: 2, tags: ['y'] }];
+    encodeSimpleMany(compRows);
+    encodeSimpleMany(compRows);
+    const compCustom = Object.create({ tags: ['leaked'] }) as Record<string, unknown>;
+    compCustom.a = 9;
+    const compDecoded = decodeSimpleMany(encodeSimpleMany([compCustom]));
+    expect(compDecoded).toEqual([{ a: 9 }]);
   });
 });
 
@@ -118,8 +145,8 @@ describe('encode/decode depth caps', () => {
   });
 });
 
-describe('decodeMany schema validation scope', () => {
-  it('rejects recursive frames whose later rows violate the supplied schema', () => {
+describe('encode and decode schema validation scope', () => {
+  it('rejects decodeMany recursive frames whose later rows violate the supplied schema', () => {
     const bytes = encodeSimpleMany([{ a: 1 }, { b: 'x' }]);
     expect(() => decodeMany(bytes, { schema: { fields: ['a'], version: 1 } }))
       .toThrowError(/schema does not match/i);
@@ -130,5 +157,38 @@ describe('decodeMany schema validation scope', () => {
     const rows = decodeMany(bytes, { schema: { fields: ['a'], version: 1 } });
     expect(rows.length).toBe(2);
     expect(rows[1]!.a).toBe(2);
+  });
+
+  it('validates schema fields on encode, encodeTo, encodeMany, and encodeManyTo', () => {
+    const expected = defineSchema<{ a: number; b: string }>(['a', 'b'], 1);
+    expect(() => encode({ b: 'x', a: 1 } as never, { schema: expected })).toThrowError(/schema does not match/i);
+    expect(() => encodeTo({ b: 'x', a: 1 } as never, new Writer(), { schema: expected })).toThrowError(/schema does not match/i);
+    expect(() => encodeMany([{ a: 1, b: 'x' }, { a: 2 }] as never, { schema: expected })).toThrowError(/schema does not match/i);
+    expect(() => encodeManyTo([{ a: 1, b: 'x' }, { a: 2 }] as never, new Writer(), { schema: expected })).toThrowError(/schema does not match/i);
+    expect(decode(encode({ a: 1, b: 'x' }, { schema: expected }), { schema: expected })).toEqual({ a: 1, b: 'x' });
+    expect(decodeMany(encodeMany([{ a: 1, b: 'x' }], { schema: expected }), { schema: expected })).toEqual([{ a: 1, b: 'x' }]);
+    expect(decodeMany(encodeMany([], { schema: expected }), { schema: expected })).toEqual([]);
+  });
+});
+
+describe('truncated array count bounds guards', () => {
+  it('rejects inflated counts in kind 0, kind 1, and kind 2 frames before allocating', () => {
+    // [0, 0xfe, kind, ... , count=1_000_000]
+    const kind0 = new Uint8Array([0, 0xfe, 0, 0x40, 0x42, 0x0f, 0x00]);
+    const kind1 = new Uint8Array([0, 0xfe, 1, 2, 97, 0, 0, 0x40, 0x42, 0x0f, 0x00]);
+    const kind2 = new Uint8Array([0, 0xfe, 2, 0x40, 0x42, 0x0f, 0x00]);
+    expect(() => decodeSimpleMany(kind0)).toThrowError(/exceeds remaining input/i);
+    expect(() => decodeSimpleMany(kind1)).toThrowError(/exceeds remaining input/i);
+    expect(() => decodeSimpleMany(kind2)).toThrowError(/exceeds remaining input/i);
+  });
+
+  it('rejects truncated trailing composite collection row cleanly', () => {
+    const rows = [{ a: 1, tags: ['x', 'y'] }, { a: 2, tags: ['z'] }];
+    const full = encodeSimpleMany(rows).slice();
+    // Warm up compiled composite decoder (uses >= 2)
+    decodeSimpleMany(full);
+    decodeSimpleMany(full);
+    const truncated = full.subarray(0, full.byteLength - 2);
+    expect(() => decodeSimpleMany(truncated)).toThrow();
   });
 });

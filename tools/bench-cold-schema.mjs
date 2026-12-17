@@ -11,7 +11,7 @@ const warmFrame = encodeSimpleMany(warmRows);
 const N = 400;
 let t0 = performance.now();
 for (let i = 0; i < N; i++) decodeSimpleMany(warmFrame);
-results.warm.decodeManyOpsPerSec = Math.round(N * 1000 / (performance.now() - t0) * 1000);
+results.warm.decodeManyOpsPerSec = Math.round(N * 1000 / (performance.now() - t0));
 
 // ---- cold churn encode: unique shapes beyond cache caps ----
 const NAME_POOL = 3200;
@@ -24,13 +24,13 @@ for (let i = 0; i < 2048; i++) {
 }
 t0 = performance.now();
 for (let i = 0; i < N; i++) encodeSimple(churnObjs[i % 2048]);
-results.churnEncode.opsPerSec = Math.round(N * 1000 / (performance.now() - t0) * 1000);
+results.churnEncode.opsPerSec = Math.round(N * 1000 / (performance.now() - t0));
 
 // ---- cold churn decode: pure churn (working set >> cache, LRU == FIFO) ----
 const churnFrames = churnObjs.map((o) => encodeSimple(o).slice());
 t0 = performance.now();
 for (let i = 0; i < N; i++) decodeSimple(churnFrames[i % 2048]);
-results.churnDecodeFIFO.opsPerSec = Math.round(N * 1000 / (performance.now() - t0) * 1000);
+results.churnDecodeFIFO.opsPerSec = Math.round(N * 1000 / (performance.now() - t0));
 
 // ---- reuse pattern: 320 shapes, 2 consecutive uses each (locality; LRU keeps hot 256) ----
 const reuseObjs = [];
@@ -44,7 +44,7 @@ const seq = [];
 for (let i = 0; i < 320; i++) { seq.push(i, i); } // each shape twice per pass
 t0 = performance.now();
 for (let i = 0; i < N; i++) decodeSimple(reuseFrames[seq[i % seq.length]]);
-results.churnDecodeReuse.opsPerSec = Math.round(N * 1000 / (performance.now() - t0) * 1000);
+results.churnDecodeReuse.opsPerSec = Math.round(N * 1000 / (performance.now() - t0));
 
 // ---- frequency-skew decode: 12 hot shapes re-accessed every ~200 ops amid a
 // 300-frame cold rotation (total distinct 312 > 256 cache capacity). LRU keeps the
