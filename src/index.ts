@@ -271,8 +271,12 @@ export function decodeMany<T extends object = Record<string, unknown>>(
 ): T[] {
   if (options.limits !== undefined) applyDecodeLimits(input, options.limits, true);
   const rows = decodeSimpleMany(input);
-  if (rows.length > 0) {
-    assertSchemaMatches(rows[0]!, options.schema as ObjectSchema<object> | undefined);
+  if (options.schema !== undefined) {
+    // Recursive (heterogeneous) frames carry an independent header per row, so
+    // validating only rows[0] would let later rows violate the supplied schema.
+    for (let i = 0; i < rows.length; i++) {
+      assertSchemaMatches(rows[i]!, options.schema as ObjectSchema<object> | undefined);
+    }
   }
   return rows as T[];
 }
