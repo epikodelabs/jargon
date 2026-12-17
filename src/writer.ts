@@ -46,12 +46,6 @@ function varuintSize(value: number): number {
  * independent ArrayBuffer; `writtenBytes()` is a view valid until the writer
  * grows or is reset. A finished writer is not implicitly sealed.
  */
-function assertSchemaVersion(version: number): void {
-  if (!Number.isInteger(version) || version < 0 || version > 0xffff) {
-    throw new BinaryCodecError('Schema version must be uint16');
-  }
-}
-
 export class Writer {
   private data: Uint8Array;
   private words: Uint32Array;
@@ -381,37 +375,6 @@ export class Writer {
     this.writeUtf8(value);
   }
 
-  /** Writes the 7-byte v1 frame header + field count in one reservation. */
-  writeFramePrefix(schemaVersion: number, mode: number, fieldCount: number): void {
-    assertSchemaVersion(schemaVersion);
-    const offset = this.offset;
-    if (fieldCount < 0x80) {
-      if (offset + 8 > this.data.byteLength) this.reserve(8);
-      const data = this.data;
-      data[offset] = 0x42; // 'B'
-      data[offset + 1] = 0x58; // 'X'
-      data[offset + 2] = 1; // FORMAT_VERSION
-      data[offset + 3] = 0; // flags
-      data[offset + 4] = schemaVersion;
-      data[offset + 5] = schemaVersion >>> 8;
-      data[offset + 6] = mode;
-      data[offset + 7] = fieldCount;
-      this.offset = offset + 8;
-      return;
-    }
-    if (offset + 7 > this.data.byteLength) this.reserve(7);
-    const data = this.data;
-    data[offset] = 0x42;
-    data[offset + 1] = 0x58;
-    data[offset + 2] = 1;
-    data[offset + 3] = 0;
-    data[offset + 4] = schemaVersion;
-    data[offset + 5] = schemaVersion >>> 8;
-    data[offset + 6] = mode;
-    this.offset = offset + 7;
-    this.varuint(fieldCount);
-  }
-
   private writeKeysInline(keys: readonly string[], startOffset: number): void {
     const keyCount = keys.length;
     let offset = startOffset;
@@ -442,41 +405,6 @@ export class Writer {
       cap = data.byteLength;
     }
     this.offset = offset;
-  }
-
-  /** Writes the 7-byte v1 frame header, field count, and UTF-8 field names in one batched pass. */
-  writeFrameAndKeys(schemaVersion: number, mode: number, keys: readonly string[]): void {
-    assertSchemaVersion(schemaVersion);
-    const fieldCount = keys.length;
-    let offset = this.offset;
-    if (fieldCount < 0x80) {
-      if (offset + 8 > this.data.byteLength) this.reserve(8);
-      const data = this.data;
-      data[offset] = 0x42;
-      data[offset + 1] = 0x58;
-      data[offset + 2] = 1;
-      data[offset + 3] = 0;
-      data[offset + 4] = schemaVersion;
-      data[offset + 5] = schemaVersion >>> 8;
-      data[offset + 6] = mode;
-      data[offset + 7] = fieldCount;
-      offset += 8;
-    } else {
-      if (offset + 7 > this.data.byteLength) this.reserve(7);
-      const data = this.data;
-      data[offset] = 0x42;
-      data[offset + 1] = 0x58;
-      data[offset + 2] = 1;
-      data[offset + 3] = 0;
-      data[offset + 4] = schemaVersion;
-      data[offset + 5] = schemaVersion >>> 8;
-      data[offset + 6] = mode;
-      this.offset = offset + 7;
-      this.varuint(fieldCount);
-      offset = this.offset;
-    }
-    if (fieldCount > 0) this.writeKeysInline(keys, offset);
-    else this.offset = offset;
   }
 
   /** Writes a 1-byte struct/array tag, field count, and UTF-8 field names in one batched pass. */
@@ -686,27 +614,6 @@ export class Writer {
     this.offset = hp + pp;
     if (pcap > 65536) this.payloadWriter = null;
     return ((hash ^ count) | 1);
-  }
-
-  /** Writes a complete v1 single-object frame for a plain object in one pass. */
-  writeFrameObject(
-    schemaVersion: number,
-    mode: number,
-    value: Record<string, unknown>,
-    writeComplex: (value: unknown, writer: Writer, depth: number) => void,
-  ): number {
-    assertSchemaVersion(schemaVersion);
-    const offset = this.offset;
-    if (offset + 8 > this.data.byteLength) this.reserve(8);
-    const data = this.data;
-    data[offset] = 0x42; // 'B'
-    data[offset + 1] = 0x58; // 'X'
-    data[offset + 2] = 1; // FORMAT_VERSION
-    data[offset + 3] = 0; // flags
-    data[offset + 4] = schemaVersion;
-    data[offset + 5] = schemaVersion >>> 8;
-    data[offset + 6] = mode;
-    return this.writePlainObjectBody(offset + 7, offset + 8, value, 0, writeComplex);
   }
 
   /** Writes a tagged nested plain object `[tag][fieldCount][keys][values]` in one pass. */

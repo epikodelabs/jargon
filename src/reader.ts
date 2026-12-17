@@ -23,6 +23,19 @@ export const defaultDecodeLimits: DecodeLimits = {
   maxFields: 4096,
 };
 
+const DECODE_LIMIT_NAMES: readonly (keyof DecodeLimits)[] = [
+  'maxBytes', 'maxDepth', 'maxCollectionLength', 'maxStringBytes', 'maxFields',
+];
+
+export function validateDecodeLimits(limits: DecodeLimits): void {
+  for (const name of DECODE_LIMIT_NAMES) {
+    const value = limits[name];
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new BinaryCodecError(`Invalid ${name} limit`);
+    }
+  }
+}
+
 
 const ASCII_CHARS = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i));
 
@@ -77,7 +90,7 @@ export class Reader {
     start = 0,
     end = data.byteLength,
   ) {
-    if (!Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 0) throw new BinaryCodecError('Invalid maxBytes limit');
+    validateDecodeLimits(limits);
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > data.byteLength) {
       throw new BinaryCodecError('Invalid reader range');
     }

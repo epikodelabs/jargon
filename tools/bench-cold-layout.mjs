@@ -1,5 +1,5 @@
-// Adversarial cold-schema benchmark + zero-field amplification probe
-// Usage: node bench-cold-schema.mjs <label>
+// Adversarial cold-layout benchmark + zero-field amplification probe
+// Usage: node bench-cold-layout.mjs <label>
 import { encodeSimple, decodeSimple, encodeSimpleMany, decodeSimpleMany } from '../dist/index.js';
 
 const label = process.argv[2] ?? 'build';

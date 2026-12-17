@@ -1,4 +1,4 @@
-// Simple schema-per-message format:
+// Simple field-header-per-message format:
 //   header:  [type][utf8 name][0] ... [0]
 //   payload: values in header order
 // Type 0 terminates the field list, so every field type is non-zero.
@@ -300,6 +300,10 @@ function throwTruncated(): never {
 
 function throwTrailing(): never {
   throw new Error('Unexpected trailing bytes');
+}
+
+function throwInvalidBool(): never {
+  throw new Error('Invalid boolean value');
 }
 
 function valueType(value: unknown): number {
@@ -889,7 +893,7 @@ function writeStringValue(s: string): void {
   state.pos = writeStr(s, state.pos, 0);
 }
 
-function inferObjectSchema(value: Record<string, unknown>): { keys: string[]; types: number[] } {
+function inferObjectFields(value: Record<string, unknown>): { keys: string[]; types: number[] } {
   const keys: string[] = [];
   const types: number[] = [];
   for (const key in value) {
@@ -902,14 +906,16 @@ function inferObjectSchema(value: Record<string, unknown>): { keys: string[]; ty
 
 function writeObjectPayload(value: Record<string, unknown>, keys: readonly string[], types: readonly number[]): void {
   for (let i = 0; i < keys.length; i++) {
-    const v = value[keys[i]!];
+    const key = keys[i]!;
+    if (!Object.hasOwn(value, key)) throw new TypeError('Value changed between field scan and write');
+    const v = value[key];
     const expected = types[i]!;
-    // The generic paths read each property twice (schema scan, then write). If a
+    // The generic paths read each property twice (field scan, then write). If a
     // getter returns a different value on the second read, refuse to emit a frame
     // whose type tag and payload disagree instead of writing silently wrong data.
     const actual = valueType(v);
     if (actual !== expected && !(expected === T_F64 && actual === T_I32)) {
-      throw new TypeError('Value changed between schema scan and write');
+      throw new TypeError('Value changed between field scan and write');
     }
     writeValueRaw(v, expected);
   }
@@ -934,6 +940,7 @@ function writeObjectFastInner(value: Record<string, unknown>): void {
       const fn = nestedEncSlots[i]!;
       const start = state.pos;
       if (fn?.(value)) {
+        if (Object.getPrototypeOf(value) !== proto) throw new TypeError('Object prototype changed during encoding');
         lastNestedEncoder = fn;
         return;
       }
@@ -942,8 +949,8 @@ function writeObjectFastInner(value: Record<string, unknown>): void {
       state.pos = start;
     }
   }
-  const schema = inferObjectSchema(value);
-  const shape = getCachedShape(schema.keys, schema.types);
+  const fields = inferObjectFields(value);
+  const shape = getCachedShape(fields.keys, fields.types);
   shape.uses++;
   if (shape.uses >= 2 && shape.encodeNested === null) {
     shape.encodeNested = compileEncoder(shape, true);
@@ -954,7 +961,8 @@ function writeObjectFastInner(value: Record<string, unknown>): void {
   }
   lastNestedEncoder = shape.encodeNested;
   writeRaw(shape.header);
-  writeObjectPayload(value, schema.keys, schema.types);
+  writeObjectPayload(value, fields.keys, fields.types);
+  if (Object.getPrototypeOf(value) !== proto) throw new TypeError('Object prototype changed during encoding');
 }
 
 function writeObjectFast(value: Record<string, unknown>): void {
@@ -992,13 +1000,18 @@ function tryNestedManyShape(shape: Shape | null, rows: readonly unknown[]): bool
   }
   state.dv.setUint32(startPos + 1 + hdrLen, len, true);
   state.pos = startPos + 1 + hdrLen + 4;
+  const rowDepth = state.depth + 1;
+  if (rowDepth > MAX_ENCODE_DEPTH) throw new RangeError('Maximum encode depth exceeded');
+  state.depth = rowDepth;
   for (let i = 0; i < len; i++) {
     const row = rows[i];
     if (row === null || typeof row !== 'object' || Array.isArray(row) || !rowFn(row as Record<string, unknown>)) {
+      state.depth = rowDepth - 1;
       state.pos = startPos;
       return false;
     }
   }
+  state.depth = rowDepth - 1;
   return true;
 }
 
@@ -1120,10 +1133,10 @@ function writeArrayInner(value: readonly unknown[]): void { // NOSONAR: hot-path
         }
       }
       if (allObjects) {
-        const firstSchema = inferObjectSchema(first as Record<string, unknown>);
-        const keys = firstSchema.keys;
+        const firstFields = inferObjectFields(first as Record<string, unknown>);
+        const keys = firstFields.keys;
         const kLen = keys.length;
-        const types = firstSchema.types;
+        const types = firstFields.types;
         let homogeneous = true;
         for (let i = 1; i < len; i++) {
           const row = value[i] as Record<string, unknown>;
@@ -1145,7 +1158,7 @@ function writeArrayInner(value: readonly unknown[]): void { // NOSONAR: hot-path
           }
           if (!homogeneous || j !== kLen) { homogeneous = false; break; }
         }
-      if (homogeneous) {
+      if (homogeneous && kLen > 0) {
         ensure(1);
         state.buf[state.pos++] = 1;
         const shape = getCachedShape(keys, types);
@@ -1158,6 +1171,9 @@ function writeArrayInner(value: readonly unknown[]): void { // NOSONAR: hot-path
         state.dv.setUint32(state.pos, len, true);
         state.pos += 4;
         shape.uses++;
+        const rowDepth = state.depth + 1;
+        if (rowDepth > MAX_ENCODE_DEPTH) throw new RangeError('Maximum encode depth exceeded');
+        state.depth = rowDepth;
         // Classification above already own-key-validated every row, so this call
         // site uses the trusted row encoder without the redundant key check.
         if (shape.uses >= 2 && shape.encodeRowTrusted === null) shape.encodeRowTrusted = compileRowEncoder(shape, true);
@@ -1176,6 +1192,7 @@ function writeArrayInner(value: readonly unknown[]): void { // NOSONAR: hot-path
         } else {
           for (let i = 0; i < len; i++) writeObjectPayload(value[i] as Record<string, unknown>, keys, types);
         }
+        state.depth = rowDepth - 1;
         return;
       }
         ensure(5);
@@ -1220,19 +1237,21 @@ function writeValueRaw(value: unknown, type: number): void {
 function writeValue(value: unknown, type: number): void {
   const actual = valueType(value);
   if (actual !== type && !(type === T_F64 && actual === T_I32)) {
-    throw new TypeError('Value changed between schema scan and write');
+    throw new TypeError('Value changed between field scan and write');
   }
   writeValueRaw(value, type);
 }
 
 
 function encodeSimpleGeneric(value: Record<string, unknown>): Uint8Array {
+  const proto = Object.getPrototypeOf(value);
   state.pos = 0;
-  const schema = inferObjectSchema(value);
-  const shape = getCachedShape(schema.keys, schema.types);
+  const fields = inferObjectFields(value);
+  const shape = getCachedShape(fields.keys, fields.types);
   touchShape(shape);
   writeRaw(shape.header);
-  writeObjectPayload(value, schema.keys, schema.types);
+  writeObjectPayload(value, fields.keys, fields.types);
+  if (Object.getPrototypeOf(value) !== proto) throw new TypeError('Object prototype changed during encoding');
   return state.buf.subarray(0, state.pos);
 }
 
@@ -1316,7 +1335,47 @@ function writeNonAsciiKey(key: string, startChar: number, buf: Uint8Array, hp: n
 }
 
 
-export function encodeSimple(value: Record<string, unknown>): Uint8Array { // NOSONAR: hot-path state machine
+// Reentrant calls (e.g. a getter invoking encodeSimple) must not overwrite the
+// outer call's shared scratch buffer or state cursor. The top-level call uses the
+// normal path; a nested call temporarily swaps in an isolated buffer/state and
+// restores the outer call's state fields on exit (generated encoders hold this
+// same `state` object, so swapping its fields redirects them safely).
+let encodeActive = false;
+
+function withIsolatedEncodeState<T>(run: () => T): T {
+  const savedBuf = state.buf;
+  const savedDv = state.dv;
+  const savedNbuf = state.nbuf;
+  const savedPos = state.pos;
+  const savedDepth = state.depth;
+  const savedPayloadBuf = payloadBuf;
+  const savedPayloadDv = payloadDv;
+  const savedPayloadNbuf = payloadNbuf;
+  const buf = new Uint8Array(16 * 1024);
+  state.buf = buf;
+  state.dv = new DataView(buf.buffer);
+  state.nbuf = nodeBufferCtor !== null ? nodeBufferCtor.from(buf.buffer) : null;
+  state.pos = 0;
+  state.depth = 0;
+  const pbuf = new Uint8Array(16 * 1024);
+  payloadBuf = pbuf;
+  payloadDv = new DataView(pbuf.buffer);
+  payloadNbuf = nodeBufferCtor !== null ? nodeBufferCtor.from(pbuf.buffer) : null;
+  try {
+    return run();
+  } finally {
+    state.buf = savedBuf;
+    state.dv = savedDv;
+    state.nbuf = savedNbuf;
+    state.pos = savedPos;
+    state.depth = savedDepth;
+    payloadBuf = savedPayloadBuf;
+    payloadDv = savedPayloadDv;
+    payloadNbuf = savedPayloadNbuf;
+  }
+}
+
+function encodeSimpleCore(value: Record<string, unknown>): Uint8Array { // NOSONAR: hot-path state machine
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError('Expected a plain object');
   }
@@ -1327,17 +1386,19 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array { // NO
   if (!protoDirty) {
     const fnA = encSlotA;
     if (fnA !== null && fnA(value)) {
+      if (Object.getPrototypeOf(value) !== proto) throw new TypeError('Object prototype changed during encoding');
       return state.buf.subarray(0, state.pos);
     }
     const fnB = encSlotB;
     if (fnB !== null && fnB !== fnA && fnB(value)) {
+      if (Object.getPrototypeOf(value) !== proto) throw new TypeError('Object prototype changed during encoding');
       encSlotA = fnB;
       encSlotB = fnA;
       return state.buf.subarray(0, state.pos);
     }
   }
   // Keep the single-pass cold path inline in encodeSimple so it tiers up alongside warm calls
-  // rather than remaining in the interpreter during short bursts of unseen schemas.
+  // rather than remaining in the interpreter during short bursts of unseen layouts.
   let buf = state.buf;
   let cap = buf.byteLength;
   let pbuf = payloadBuf;
@@ -1427,6 +1488,7 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array { // NO
     hash = ((hash << 5) - hash + 0xff) | 0; // NOSONAR: 32-bit hash wrap
   }
 
+  if (Object.getPrototypeOf(value) !== proto) throw new TypeError('Object prototype changed during encoding');
   if (hp + 1 + pp > cap) { grow(hp, hp + 1 + pp); buf = state.buf; }
   buf[hp++] = 0;
 
@@ -1452,6 +1514,16 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array { // NO
     buf.set(pbuf.subarray(0, pp), hp);
   }
   return buf.subarray(0, hp + pp);
+}
+
+export function encodeSimple(value: Record<string, unknown>): Uint8Array {
+  if (encodeActive) return withIsolatedEncodeState(() => encodeSimpleCore(value));
+  encodeActive = true;
+  try {
+    return encodeSimpleCore(value);
+  } finally {
+    encodeActive = false;
+  }
 }
 
 function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: string[]; types: number[] } | null { // NOSONAR: hot-path state machine
@@ -1522,7 +1594,7 @@ function tryCompositeManyFrame(shape: Shape, values: readonly Record<string, unk
   return true;
 }
 
-export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Uint8Array { // NOSONAR: hot-path state machine
+function encodeSimpleManyCore(values: readonly Record<string, unknown>[]): Uint8Array { // NOSONAR: hot-path state machine
   if (!Array.isArray(values)) throw new TypeError('encodeSimpleMany() expects an array');
   if (values.length > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
   refreshProtoDirty();
@@ -1577,15 +1649,15 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
       }
     }
   }
-  const schema = inferManyShape(values);
+  const layout = inferManyShape(values);
   let hasComposite = false;
-  if (schema !== null) {
-    for (const t of schema.types) {
+  if (layout !== null) {
+    for (const t of layout.types) {
       if (t === T_OBJECT || t === T_ARRAY) { hasComposite = true; break; }
     }
   }
-  if (schema !== null && !hasComposite) {
-    const shape = getCachedShape(schema.keys, schema.types);
+  if (layout !== null && layout.keys.length > 0 && !hasComposite) {
+    const shape = getCachedShape(layout.keys, layout.types);
     manyShapeB = manyShapeA;
     manyShapeA = shape;
     shape.encodeMany ??= compileManyEncoder(shape, false);
@@ -1599,10 +1671,10 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
       ensure(4);
       state.dv.setUint32(state.pos, values.length, true);
       state.pos += 4;
-      for (const value of values) writeObjectPayload(value!, schema.keys, schema.types);
+      for (const value of values) writeObjectPayload(value!, layout.keys, layout.types);
     }
-  } else if (schema !== null) {
-    const shape = getCachedShape(schema.keys, schema.types);
+  } else if (layout !== null && layout.keys.length > 0) {
+    const shape = getCachedShape(layout.keys, layout.types);
     compositeShapeB = compositeShapeA;
     compositeShapeA = shape;
     shape.encodeMany ??= compileManyEncoder(shape, false);
@@ -1616,7 +1688,7 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
       writeArray(values);
     }
   } else {
-    // Keep the many-frame API distinct from an empty-schema primitive frame,
+    // Keep the many-frame API distinct from a zero-field primitive frame,
     // then reuse the recursive object-array format (shared or per-row header).
     ensure(2);
     state.buf[state.pos++] = 0;
@@ -1624,6 +1696,16 @@ export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Ui
     writeArray(values);
   }
   return state.buf.subarray(0, state.pos);
+}
+
+export function encodeSimpleMany(values: readonly Record<string, unknown>[]): Uint8Array {
+  if (encodeActive) return withIsolatedEncodeState(() => encodeSimpleManyCore(values));
+  encodeActive = true;
+  try {
+    return encodeSimpleManyCore(values);
+  } finally {
+    encodeActive = false;
+  }
 }
 
 interface HeaderField {
@@ -1805,8 +1887,10 @@ function readPrimitive(u8: Uint8Array, type: number): unknown {
   }
   if (type === T_BOOL) {
     if (p + 1 > len) throw new Error('Truncated boolean');
+    const b = u8[p]!;
+    if (b > 1) throwInvalidBool();
     decState.pos = p + 1;
-    return u8[p] === 1;
+    return b === 1;
   }
   throw new Error(`Unknown value type: ${type}`);
 }
@@ -1859,7 +1943,9 @@ function decodeFlatObjectFast(
     const type = field.type;
     let value: unknown;
     if (type === T_BOOL) {
-      value = u8[p++] === 1;
+      const b = u8[p++]!;
+      if (b > 1) throwInvalidBool();
+      value = b === 1;
     } else if (type === T_I32) {
       value = readI32At(u8, p);
       p += 4;
@@ -2012,7 +2098,11 @@ function readPrimitiveArrayAt(u8: Uint8Array, p: number): unknown[] {
   }
   if (count > rem) throw new Error('Truncated boolean');
   const out = new Array<boolean>(count);
-  for (let i = 0; i < count; i++) out[i] = u8[p++] === 1;
+  for (let i = 0; i < count; i++) {
+    const b = u8[p++]!;
+    if (b > 1) throwInvalidBool();
+    out[i] = b === 1;
+  }
   decState.pos = p;
   return out;
 }
@@ -2050,7 +2140,8 @@ function readArrayAtInner(u8: Uint8Array): unknown[] { // NOSONAR: hot-path stat
     decState.pos = headerEnd;
     const count = readU32Cursor(u8);
     if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
-    if (entry.minRow > 0 && count > Math.floor((len - decState.pos) / entry.minRow)) {
+    const minRowBytes = entry.minRow > 0 ? entry.minRow : 1;
+    if (count > Math.floor((len - decState.pos) / minRowBytes)) {
       throw new Error('Collection length exceeds remaining input');
     }
     const out: unknown[] = new Array(count);
@@ -2175,15 +2266,17 @@ function minRowInfo(fields: readonly HeaderField[], allowComposite = false): {
 
 function decoderProperties( // NOSONAR: generated decoder source builder
   fields: readonly HeaderField[], tailMin: readonly number[], limitVar: string, useDataView: boolean,
-): { properties: string; nestedSlots: number } {
+): { properties: string; nestedSlots: number; hasBool: boolean } {
   const lines = new Array<string>(fields.length);
   let nestedSlots = 0;
+  let hasBool = false;
   const enforceRowLimit = limitVar === 'rowLimit';
   for (let i = 0; i < fields.length; i++) {
     const { type, name } = fields[i]!;
     const key = name === '__proto__' ? `[${fieldKey(name)}]` : fieldKey(name);
     if (type === T_BOOL) {
-      lines[i] = `${key}: u8[p++] === 1`;
+      hasBool = true;
+      lines[i] = `${key}: ((b = u8[p++]) > 1 ? throwInvalidBool() : b === 1)`;
     } else if (type === T_I32) {
       lines[i] = useDataView
         ? `${key}: (p += 4, dv.getInt32(p - 4, true))`
@@ -2213,7 +2306,7 @@ function decoderProperties( // NOSONAR: generated decoder source builder
       throw new Error(`Unknown field type: ${type}`);
     }
   }
-  return { properties: lines.join(',\n'), nestedSlots };
+  return { properties: lines.join(',\n'), nestedSlots, hasBool };
 }
 
 function decoderNestedDecls(nestedSlots: number): string {
@@ -2238,7 +2331,9 @@ function compileClosureDecoder(
       const { type, name } = fields[i]!;
       let value: unknown;
       if (type === T_BOOL) {
-        value = u8[p++] === 1;
+        const b = u8[p++]!;
+        if (b > 1) throwInvalidBool();
+        value = b === 1;
       } else if (type === T_I32) {
         value = readI32At(u8, p);
         p += 4;
@@ -2267,10 +2362,11 @@ function compileDecoder(header: Uint8Array, fields: readonly HeaderField[], star
   const { minRow, stringCount, hasComposite, tailMin } = minRowInfo(fields, !nested);
   const minTotal = start + minRow;
   const checkHeader = buildHeaderCheckExpr(header, nested);
-  const { properties, nestedSlots } = decoderProperties(fields, tailMin, 'len', false);
+  const { properties, nestedSlots, hasBool } = decoderProperties(fields, tailMin, 'len', false);
   const hasVariable = stringCount > 0 || hasComposite;
   const slotDecls = decoderNestedDecls(nestedSlots);
   const vDecl = hasComposite ? '  let v;\n' : '';
+  const bDecl = hasBool ? '  let b = 0;\n' : '';
   let lengthCheck: string;
   if (hasVariable) {
     lengthCheck = `  if (len < ${minTotal}) throwTruncated();`;
@@ -2279,7 +2375,8 @@ function compileDecoder(header: Uint8Array, fields: readonly HeaderField[], star
   }
   const trailingCheck = hasVariable ? '  if (p !== len) throwTrailing();' : '';
   const source = nested
-    ? `"use strict"; return function decodeNested(u8) {
+    ? `"use strict";
+${slotDecls}return function decodeNested(u8) {
   const len = u8.byteLength;
   let p = decState.pos;
   if (${checkHeader}) return null;
@@ -2287,7 +2384,7 @@ function compileDecoder(header: Uint8Array, fields: readonly HeaderField[], star
   p += ${start};
   let n = 0;
   let q = 0;
-  const out = {
+${vDecl}${bDecl}  const out = {
 ${properties}
   };
   decState.pos = p;
@@ -2301,7 +2398,7 @@ ${lengthCheck}
   let p = ${start};
   let n = 0;
   let q = 0;
-${vDecl}  const out = {
+${vDecl}${bDecl}  const out = {
 ${properties}
   };
 ${trailingCheck}
@@ -2311,10 +2408,10 @@ ${trailingCheck}
   try {
     compiled = new Function( // NOSONAR: field names are escaped
       'readStr', 'readF64At', 'matchesHeader', 'matchesHeaderAt', 'header',
-      'throwTruncated', 'throwTrailing', 'decState', 'readObjectAtCached', 'readArrayAt', source,
+      'throwTruncated', 'throwTrailing', 'throwInvalidBool', 'decState', 'readObjectAtCached', 'readArrayAt', source,
     )(
       readStr, readF64At, matchesHeader, matchesHeaderAt, header,
-      throwTruncated, throwTrailing, decState, readObjectAtCached, readArrayAt,
+      throwTruncated, throwTrailing, throwInvalidBool, decState, readObjectAtCached, readArrayAt,
     ) as HeaderBearingDecoder;
   } catch {
     if (hasComposite) {
@@ -2330,9 +2427,10 @@ ${trailingCheck}
 /** Payload-only decoder for rows of a homogeneous object array (header parsed once per array). */
 function compileRowDecoder(fields: readonly HeaderField[]): CheckedDecoder | null {
   const { minRow, tailMin, hasComposite } = minRowInfo(fields, true);
-  const { properties, nestedSlots } = decoderProperties(fields, tailMin, 'len', false);
+  const { properties, nestedSlots, hasBool } = decoderProperties(fields, tailMin, 'len', false);
   const slotDecls = decoderNestedDecls(nestedSlots);
   const vDecl = hasComposite ? '  let v;\n' : '';
+  const bDecl = hasBool ? '  let b = 0;\n' : '';
   const source = `"use strict";
 ${slotDecls}return function decodeRow(u8) {
   const len = u8.byteLength;
@@ -2340,7 +2438,7 @@ ${slotDecls}return function decodeRow(u8) {
   if (len - p < ${minRow}) throwTruncated();
   let n = 0;
   let q = 0;
-${vDecl}  const out = {
+${vDecl}${bDecl}  const out = {
 ${properties}
   };
   decState.pos = p;
@@ -2348,9 +2446,9 @@ ${properties}
 };`;
   try {
     return new Function( // NOSONAR: field names are escaped
-      'readStr', 'readF64At', 'throwTruncated', 'throwTrailing', 'decState', 'readObjectAtCached', 'readArrayAt', source,
+      'readStr', 'readF64At', 'throwTruncated', 'throwTrailing', 'throwInvalidBool', 'decState', 'readObjectAtCached', 'readArrayAt', source,
     )(
-      readStr, readF64At, throwTruncated, throwTrailing, decState, readObjectAtCached, readArrayAt,
+      readStr, readF64At, throwTruncated, throwTrailing, throwInvalidBool, decState, readObjectAtCached, readArrayAt,
     ) as CheckedDecoder;
   } catch {
     return null;
@@ -2372,7 +2470,8 @@ function decodeManyFast(
   const count = readI32At(u8, p) >>> 0;
   p += 4;
   if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
-  if (minRow > 0 && count > Math.floor((len - p) / minRow)) {
+  const minRowBytes = minRow > 0 ? minRow : 1;
+  if (count > Math.floor((len - p) / minRowBytes)) {
     throw new Error('Collection length exceeds remaining input');
   }
   const hasVariable = stringCount > 0 || hasComposite;
@@ -2390,7 +2489,9 @@ function decodeManyFast(
       const { type, name } = fields[i]!;
       let value: unknown;
       if (type === T_BOOL) {
-        value = u8[p++] === 1;
+        const b = u8[p++]!;
+        if (b > 1) throwInvalidBool();
+        value = b === 1;
       } else if (type === T_I32) {
         value = readI32At(u8, p);
         p += 4;
@@ -2447,14 +2548,16 @@ function compileManyDecoder(
   const { minRow, stringCount, hasNumeric, hasComposite, tailMin } = minRowInfo(fields, allowComposite);
   const hasVariable = stringCount > 0 || hasComposite;
   const checkHeader = buildHeaderCheckExpr(header);
-  const { properties, nestedSlots } = decoderProperties(fields, tailMin, 'rowLimit', hasNumeric);
+  const { properties, nestedSlots, hasBool } = decoderProperties(fields, tailMin, 'rowLimit', hasNumeric);
   const slotDecls = decoderNestedDecls(nestedSlots);
+  const minRowBytes = minRow > 0 ? minRow : 1;
   const countCheck = hasVariable
-    ? `  if (${minRow} > 0 && count > Math.floor((len - p) / ${minRow})) throw new Error('Collection length exceeds remaining input');`
-    : `  if (${minRow} > 0 && count > Math.floor((len - p) / ${minRow})) throw new Error('Collection length exceeds remaining input');\n  if (len - p !== count * ${minRow}) throwTrailing();`;
+    ? `  if (count > Math.floor((len - p) / ${minRowBytes})) throw new Error('Collection length exceeds remaining input');`
+    : `  if (count > Math.floor((len - p) / ${minRowBytes})) throw new Error('Collection length exceeds remaining input');\n  if (len - p !== count * ${minRow}) throwTrailing();`;
   const dvDecl = hasNumeric ? '  const dv = dataViewFor(u8);\n' : '';
   const depthInit = hasComposite ? '  decState.depth = 1;\n' : '';
   const vDecl = hasComposite ? '  let v;\n' : '';
+  const bDecl = hasBool ? '  let b = 0;\n' : '';
   const limitDecl = hasVariable ? `  let rowLimit = count > 0 ? len - (count - 1) * ${minRow} : len;\n` : '';
   const limitStep = hasVariable ? `    rowLimit += ${minRow};\n` : '';
   const endCheck = hasVariable ? '  if (p !== len) throwTrailing();\n' : '';
@@ -2471,7 +2574,7 @@ ${countCheck}
   if (count === 0) { if (p !== len) throwTrailing(); return []; }
 ${dvDecl}${depthInit}  let n = 0;
   let q = 0;
-${vDecl}${limitDecl}  const out = new Array(count);
+${vDecl}${bDecl}${limitDecl}  const out = new Array(count);
   for (let i = 0; i < count; i++) {
     out[i] = {
 ${properties}
@@ -2481,10 +2584,10 @@ ${endCheck}  return out;
 };`;
   try {
     return new Function( // NOSONAR: field names are escaped
-      'readStr', 'matchesHeader', 'dataViewFor', 'header', 'throwTruncated', 'throwTrailing',
+      'readStr', 'matchesHeader', 'dataViewFor', 'header', 'throwTruncated', 'throwTrailing', 'throwInvalidBool',
       'decState', 'readObjectAtCached', 'readArrayAt', source,
     )(
-      readStr, matchesHeader, dataViewFor, header, throwTruncated, throwTrailing,
+      readStr, matchesHeader, dataViewFor, header, throwTruncated, throwTrailing, throwInvalidBool,
       decState, readObjectAtCached, readArrayAt,
     ) as CheckedManyDecoder;
   } catch {

@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { encode, decode, encodeMany, decodeMany, defineSchema, BinaryCodecError } from './dist/index.js';
+import { encode, decode, encodeMany, decodeMany, BinaryCodecError } from './dist/index.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const HOST = '0.0.0.0';
@@ -30,7 +30,7 @@ const HTML_PAGE = `<!doctype html>
 </head>
 <body>
   <h1>@epikodelabs/binary-object-codec</h1>
-  <p class="sub">Schema-light binary encoding for JavaScript objects and collections.</p>
+  <p class="sub">Field-header binary encoding for JavaScript objects and collections.</p>
 
   <div class="controls">
     <div>
@@ -39,10 +39,6 @@ const HTML_PAGE = `<!doctype html>
         <option value="tuples">tuples</option>
         <option value="columns">columns</option>
       </select>
-    </div>
-    <div>
-      <label for="schema">Optional Schema Fields (comma-separated)</label>
-      <input id="schema" type="text" value="id, name, active" />
     </div>
     <button id="encodeBtn" type="button">Encode &amp; Round-Trip</button>
   </div>
@@ -68,7 +64,6 @@ const HTML_PAGE = `<!doctype html>
     const jsonInput = document.getElementById('jsonInput');
     const decodedOutput = document.getElementById('decodedOutput');
     const modeEl = document.getElementById('mode');
-    const schemaEl = document.getElementById('schema');
     const statusEl = document.getElementById('status');
     const hexEl = document.getElementById('hexOutput');
 
@@ -77,11 +72,10 @@ const HTML_PAGE = `<!doctype html>
       statusEl.textContent = 'Running...';
       try {
         const data = JSON.parse(jsonInput.value);
-        const schemaFields = schemaEl.value.split(',').map(s => s.trim()).filter(Boolean);
         const encRes = await fetch('/api/encode', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ data, mode: modeEl.value, schemaFields }),
+          body: JSON.stringify({ data, mode: modeEl.value }),
         });
         const enc = await encRes.json();
         if (!encRes.ok) throw new Error(enc.error || 'Encode failed');
@@ -89,7 +83,7 @@ const HTML_PAGE = `<!doctype html>
         const decRes = await fetch('/api/decode', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ base64: enc.base64, schemaFields, collection: enc.collection }),
+          body: JSON.stringify({ base64: enc.base64, collection: enc.collection }),
         });
         const dec = await decRes.json();
         if (!decRes.ok) throw new Error(dec.error || 'Decode failed');
@@ -165,13 +159,10 @@ const server = createServer(async (req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/encode') {
     try {
       const body = await readJsonBody(req);
-      const { data, mode = 'tuples', schemaFields = [], schemaVersion = 1 } = body;
-      const schema = Array.isArray(schemaFields) && schemaFields.length > 0
-        ? defineSchema(schemaFields, schemaVersion)
-        : undefined;
+      const { data, mode = 'tuples' } = body;
       const buffer = Array.isArray(data)
-        ? encodeMany(data, { mode, ...(schema ? { schema } : {}) })
-        : encode(data, schema ? { schema } : {});
+        ? encodeMany(data, { mode })
+        : encode(data);
       const bytes = new Uint8Array(buffer);
       const jsonBytes = Buffer.byteLength(JSON.stringify(data), 'utf8');
       sendJson(res, 200, {
@@ -191,18 +182,15 @@ const server = createServer(async (req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/decode') {
     try {
       const body = await readJsonBody(req);
-      const { base64, schemaFields = [], schemaVersion = 1, collection = false } = body;
+      const { base64, collection = false } = body;
       if (typeof base64 !== 'string' || base64.length === 0) {
         sendJson(res, 400, { error: 'Expected non-empty base64 string' });
         return;
       }
       const bytes = new Uint8Array(Buffer.from(base64, 'base64'));
-      const schema = Array.isArray(schemaFields) && schemaFields.length > 0
-        ? defineSchema(schemaFields, schemaVersion)
-        : undefined;
       const data = collection === true
-        ? decodeMany(bytes, schema ? { schema } : {})
-        : decode(bytes, schema ? { schema } : {});
+        ? decodeMany(bytes)
+        : decode(bytes);
       sendJson(res, 200, { data });
     } catch (err) {
       sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
