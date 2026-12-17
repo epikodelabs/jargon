@@ -1,9 +1,9 @@
 /// <reference types="jasmine" />
 
-import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from '../src/simple.js';
+import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from '../src/codec.js';
 
-describe('simple.ts stress benchmarks (informational)', () => {
-  it('stress benchmarks all simple.ts methods with stable medians (informational)', async () => {
+describe('codec.ts stress benchmarks (informational)', () => {
+  it('stress benchmarks all codec.ts methods with stable medians (informational)', async () => {
     type FlatKind = 'ascii' | 'unicode' | 'numeric' | 'mixed';
     interface StressRow {
       method: string;

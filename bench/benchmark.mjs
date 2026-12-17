@@ -4,7 +4,7 @@
 // Every workload uses JSON-representable data and is verified to round-trip
 // through both the codec and JSON before any timing starts.
 
-import { encode, decode, encodeMany, decodeMany, defineSchema } from '../dist/index.js';
+import { encode, decode, encodeMany, decodeMany } from '../dist/index.js';
 
 // ---------------------------------------------------------------------------
 // Deterministic data generation
@@ -27,7 +27,6 @@ const pick = (items) => items[Math.floor(rng() * items.length)];
 const round = (value, decimals) => Math.round(value * 10 ** decimals) / 10 ** decimals;
 
 // 1. Single object ----------------------------------------------------------
-const userSchema = defineSchema(['id', 'name', 'email', 'active', 'score'], 1);
 const user = {
   id: 104729,
   name: 'Alice Mercer',
@@ -58,7 +57,6 @@ const users = Array.from({ length: 1000 }, (_, index) => {
     tags,
   };
 });
-const userRecordSchema = defineSchema(['id', 'name', 'active', 'score', 'tags'], 1);
 
 // 3. Numeric metrics --------------------------------------------------------
 const metrics = Array.from({ length: 5000 }, (_, index) => ({
@@ -66,7 +64,6 @@ const metrics = Array.from({ length: 5000 }, (_, index) => ({
   value: round((rng() - 0.5) * 200, 4),
   count: int(0, 255),
 }));
-const metricSchema = defineSchema(['ts', 'value', 'count'], 1);
 
 // 4. Text-heavy catalog -----------------------------------------------------
 const CATEGORIES = ['electronics', 'books', 'home', 'garden', 'toys', 'clothing', 'sports', 'outdoors'];
@@ -93,7 +90,6 @@ const catalog = Array.from({ length: 500 }, () => {
     inStock: rng() < 0.7,
   };
 });
-const productSchema = defineSchema(['sku', 'title', 'description', 'category', 'price', 'inStock'], 1);
 
 // 5. Nested config object ---------------------------------------------------
 const ROUTE_NAMES = ['users', 'orders', 'products', 'sessions', 'events', 'payments', 'reports', 'search'];
@@ -179,7 +175,6 @@ const workloads = [
     probe: (result) => result.id + result.name.length,
     variants: [
       { label: 'object (inferred)', kind: 'single' },
-      { label: 'object (schema)', kind: 'single', schema: userSchema },
     ],
   },
   {
@@ -188,9 +183,8 @@ const workloads = [
     data: users,
     probe: (result) => result.length + result[0].id,
     variants: [
-      { label: 'tuples (schema)', kind: 'collection', mode: 'tuples', schema: userRecordSchema },
-      { label: 'columns (schema)', kind: 'collection', mode: 'columns', schema: userRecordSchema },
       { label: 'tuples (inferred)', kind: 'collection', mode: 'tuples' },
+      { label: 'columns (inferred)', kind: 'collection', mode: 'columns' },
     ],
   },
   {
@@ -199,8 +193,8 @@ const workloads = [
     data: metrics,
     probe: (result) => result.length + result[0].ts,
     variants: [
-      { label: 'tuples (schema)', kind: 'collection', mode: 'tuples', schema: metricSchema },
-      { label: 'columns (schema)', kind: 'collection', mode: 'columns', schema: metricSchema },
+      { label: 'tuples (inferred)', kind: 'collection', mode: 'tuples' },
+      { label: 'columns (inferred)', kind: 'collection', mode: 'columns' },
     ],
   },
   {
@@ -209,8 +203,8 @@ const workloads = [
     data: catalog,
     probe: (result) => result.length + result[0].sku.length,
     variants: [
-      { label: 'tuples (schema)', kind: 'collection', mode: 'tuples', schema: productSchema },
-      { label: 'columns (schema)', kind: 'collection', mode: 'columns', schema: productSchema },
+      { label: 'tuples (inferred)', kind: 'collection', mode: 'tuples' },
+      { label: 'columns (inferred)', kind: 'collection', mode: 'columns' },
     ],
   },
   {
@@ -231,25 +225,23 @@ const workloads = [
 
 function makeCodecOps(workload, variant) {
   const encodeOptions = {};
-  if (variant.schema) encodeOptions.schema = variant.schema;
   if (variant.kind === 'collection') encodeOptions.mode = variant.mode;
   if (variant.omitFieldNames) encodeOptions.omitFieldNames = true;
-  const decodeOptions = variant.schema ? { schema: variant.schema } : undefined;
 
   const bytes = variant.kind === 'single'
     ? encode(workload.data, encodeOptions)
     : encodeMany(workload.data, encodeOptions);
   const roundTripped = variant.kind === 'single'
-    ? decode(bytes, decodeOptions)
-    : decodeMany(bytes, decodeOptions);
+    ? decode(bytes)
+    : decodeMany(bytes);
   assertRoundTrip(roundTripped, workload.data, `${workload.name} / ${variant.label}`);
 
   const encodeFn = variant.kind === 'single'
     ? () => encode(workload.data, encodeOptions).byteLength
     : () => encodeMany(workload.data, encodeOptions).byteLength;
   const decodeFn = variant.kind === 'single'
-    ? () => workload.probe(decode(bytes, decodeOptions))
-    : () => workload.probe(decodeMany(bytes, decodeOptions));
+    ? () => workload.probe(decode(bytes))
+    : () => workload.probe(decodeMany(bytes));
 
   return { bytes: bytes.byteLength, encodeFn, decodeFn };
 }

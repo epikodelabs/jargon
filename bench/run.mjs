@@ -1,15 +1,11 @@
 import { performance } from 'node:perf_hooks';
 import { writeFileSync } from 'node:fs';
-import { encode, decode, encodeMany, decodeMany, defineSchema } from '../dist/index.js';
+import { encodeMany, decodeMany } from '../dist/index.js';
 
 const SAMPLE_MS = Number(process.env.BENCH_SAMPLE_MS ?? 100);
 const SAMPLES = Number(process.env.BENCH_SAMPLES ?? 7);
 const WARMUPS = Number(process.env.BENCH_WARMUPS ?? 2);
 const SIZES = (process.env.BENCH_SIZES ?? '1,100,1000,10000').split(',').map(Number).filter(n => Number.isInteger(n) && n > 0);
-
-const schema = defineSchema([
-  'id', 'name', 'email', 'active', 'score', 'createdAt', 'tags', 'profile',
-], 1);
 
 function makeUsers(count) {
   return Array.from({ length: count }, (_, i) => ({
@@ -71,8 +67,8 @@ for (const count of SIZES) {
   const users = makeUsers(count);
   const jsonText = JSON.stringify(users);
   const jsonBytes = Buffer.byteLength(jsonText);
-  const tupleBytes = encodeMany(users, { schema, mode: 'tuples' });
-  const columnBytes = encodeMany(users, { schema, mode: 'columns' });
+  const tupleBytes = encodeMany(users, { mode: 'tuples' });
+  const columnBytes = encodeMany(users, { mode: 'columns' });
 
   // Verify semantic parity before timing. JSON drops no values in this fixture.
   const jsonRoundTrip = JSON.parse(jsonText);
@@ -84,9 +80,9 @@ for (const count of SIZES) {
   const cases = [
     measure('JSON stringify', () => JSON.stringify(users), count, jsonBytes),
     measure('JSON parse', () => JSON.parse(jsonText), count, jsonBytes),
-    measure('Binary tuples encode', () => encodeMany(users, { schema, mode: 'tuples' }), count, tupleBytes.byteLength),
+    measure('Binary tuples encode', () => encodeMany(users, { mode: 'tuples' }), count, tupleBytes.byteLength),
     measure('Binary tuples decode', () => decodeMany(tupleBytes), count, tupleBytes.byteLength),
-    measure('Binary columns encode', () => encodeMany(users, { schema, mode: 'columns' }), count, columnBytes.byteLength),
+    measure('Binary columns encode', () => encodeMany(users, { mode: 'columns' }), count, columnBytes.byteLength),
     measure('Binary columns decode', () => decodeMany(columnBytes), count, columnBytes.byteLength),
   ];
 

@@ -1,4 +1,4 @@
-// Permanent seeded fuzz/property harness for the simple schema-header codec.
+// Permanent seeded fuzz/property harness for the simple field-header codec.
 // Five properties, one deterministic seed (re-run reproduces any failure exactly):
 //   A. Random round-trip   — encode -> decode -> deepStrictEqual on generated trees/collections
 //   B. Mutation robustness — corrupted frames either throw an Error or decode; never hang

@@ -1,309 +1,586 @@
 /// <reference types="jasmine" />
 
-const testEncoder = new TextEncoder();
+import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from '../src/codec.js';
 
-function toBytes(value: ArrayBuffer | Uint8Array): Uint8Array {
-  return value instanceof Uint8Array ? value : new Uint8Array(value);
-}
+const T_BOOL = 1;
+const T_I32 = 2;
+const T_F64 = 3;
+const T_STR = 4;
 
-function indexOfBytes(haystack: ArrayBuffer | Uint8Array, needle: string, from = 0): number {
-  const bytes = toBytes(haystack);
-  const pattern = testEncoder.encode(needle);
-  outer: for (let i = from; i + pattern.length <= bytes.length; i++) {
-    for (let j = 0; j < pattern.length; j++) {
-      if (bytes[i + j] !== pattern[j]) continue outer;
-    }
-    return i;
-  }
-  return -1;
-}
+const utf8Encoder = new TextEncoder();
 
-function containsBytes(haystack: ArrayBuffer | Uint8Array, needle: string): boolean {
-  return indexOfBytes(haystack, needle) !== -1;
-}
-import { decode, decodeMany, decodeSimple, decodeSimpleMany, defineSchema, encode, encodeMany, encodeSimple, encodeSimpleMany, type ObjectSchema } from '../src/index.js';
-
-type User = { id: number; name: string; active: boolean; extra?: unknown };
-const schema = defineSchema<User>(['id', 'name', 'active']);
-
-describe('binary object codec', () => {
-  it('uses the simple schema-header format and interoperates with simple APIs', () => {
-    const value = { id: 7, name: 'Ada', active: true };
-    const bytes = encode(value);
-    expect(bytes[0]).toBe(2); // T_I32
-    expect(containsBytes(bytes, 'name')).toBe(true);
-    expect(decodeSimple(bytes)).toEqual(value);
-    expect(decode(encodeSimple(value))).toEqual(value);
-
-    const rows = [{ id: 1, name: 'A', active: true }, { id: 2, name: 'B', active: false }];
-    const frame = encodeMany(rows);
-    expect(decodeSimpleMany(new Uint8Array(frame))).toEqual(rows);
-    expect(decodeMany(encodeSimpleMany(rows))).toEqual(rows);
-  });
-  it('round-trips an object using an explicit schema', () => {
-    const input: User = { id: 42, name: 'Alice', active: true };
-    expect(decode<User>(encode(input, { schema }))).toEqual(input);
-  });
-  it('round-trips nested values and arrays', () => {
-    const input = { numbers: [NaN, Infinity, -Infinity, -0], list: [1, 'x', false], nested: { ok: true, text: 'héllo' } };
-    const output = decode<typeof input>(encode(input));
-    expect(output.list).toEqual(input.list);
-    expect(output.nested).toEqual(input.nested);
-    expect(Number.isNaN(output.numbers[0]!)).toBe(true);
-    expect(output.numbers[1]).toBe(Infinity);
-    expect(output.numbers[2]).toBe(-Infinity);
-    expect(Object.is(output.numbers[3], -0)).toBe(true);
-  });
-  it('round-trips collections in tuple mode', () => {
-    const input = [{ id: 1, name: 'A', active: true }, { id: 2, name: 'B', active: false }];
-    expect(decodeMany<User>(encodeMany(input, { schema }))).toEqual(input);
-  });
-  it('round-trips collections in column mode', () => {
-    const input = [{ id: 1, name: 'A', active: true }, { id: 2, name: 'B', active: false }];
-    expect(decodeMany<User>(encodeMany(input, { schema, mode: 'columns' }))).toEqual(input);
-  });
-  it('supports empty collections with an explicit schema', () => {
-    expect(decodeMany<User>(encodeMany([], { schema, mode: 'columns' }))).toEqual([]);
-  });
-  it('rejects truncated data', () => {
-    const bytes = new Uint8Array(encode({ x: 1 }));
-    expect(() => decode(bytes.subarray(0, bytes.length - 1))).toThrowError();
-  });
-
-  it('keeps field names in every frame and validates the schema on decode', () => {
-    const bytes = encode<User>({ id: 7, name: 'Ada', active: true }, { schema });
-    expect(containsBytes(bytes, 'name')).toBe(true);
-    expect(decode<User>(bytes)).toEqual({ id: 7, name: 'Ada', active: true });
-
-    const other = defineSchema<User>(['id', 'name'], 1);
-    expect(() => decode(bytes, { schema: other })).toThrowError(/does not match/);
-  });
-
-  it('round-trips repeated encodes with different schemas, versions and modes (header cache)', () => {
-    const other = defineSchema<{ x: number; y: string }>(['x', 'y'], 3);
-    for (let i = 0; i < 3; i++) {
-      const a = encode<User>({ id: i, name: `n${i}`, active: i % 2 === 0 }, { schema });
-      expect(containsBytes(a, 'active')).toBe(true);
-      expect(decode<User>(a, { schema })).toEqual({ id: i, name: `n${i}`, active: i % 2 === 0 });
-      const b = encode({ x: i, y: 'why' }, { schema: other, schemaVersion: 3 });
-      expect(containsBytes(b, 'y')).toBe(true);
-      expect(decode(b, { schema: other })).toEqual({ x: i, y: 'why' });
-    }
-  });
-
-  describe('varint and zigzag boundaries', () => {
-    const values = [
-      0, 1, -1, 63, 64, -64, -65, 127, 128, -128, -129,
-      2 ** 31 - 1, -(2 ** 31), 2 ** 32, -(2 ** 32),
-      2 ** 52, -(2 ** 52), 2 ** 52 + 1, -(2 ** 52 + 1),
-      Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER,
+describe('simple field-header encoder', () => {
+  it('round-trips supported types and shapes', () => {
+    const samples: Record<string, unknown>[] = [
+      {},
+      { active: true, count: -42, score: 98.75, name: 'Ada Lovelace' },
+      { min: -0x80000000, max: 0x7fffffff, big: 2 ** 40, neg: -0, nan: Number.NaN, inf: Infinity },
+      { empty: '', unicode: 'héllo — 世界 🚀', emoji: '👩‍👩‍👧‍👦' },
     ];
-    for (const value of values) {
-      it(`round-trips integer ${value}`, () => {
-        const output = decode<{ n: number }>(encode({ n: value }));
-        expect(output.n).toBe(value);
+    for (const sample of samples) {
+      const decoded = decodeSimple(encodeSimple(sample));
+      expect(Object.keys(decoded)).toEqual(Object.keys(sample));
+      for (const key of Object.keys(sample)) {
+        const expected = sample[key];
+        if (typeof expected === 'number' && Number.isNaN(expected)) {
+          expect(Number.isNaN(decoded[key])).toBe(true);
+        } else {
+          expect(Object.is(decoded[key], expected)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('returns plain Uint8Array views whose slice() copies and matches ArrayBuffer decode', () => {
+    const first = encodeSimple({ a: 1, b: 'hello' });
+    expect(first.constructor).toBe(Uint8Array);
+    const copy = first.slice();
+    encodeSimple({ a: 2, b: 'world' });
+    expect(decodeSimple(copy)).toEqual({ a: 1, b: 'hello' });
+    expect(decodeSimple(copy.buffer)).toEqual({ a: 1, b: 'hello' });
+  });
+
+  it('reuses cached shapes and handles value-dependent type changes', () => {
+    const rows = Array.from({ length: 10 }, (_, i) => ({
+      id: i,
+      name: `user-${i}`,
+      active: i % 2 === 0,
+      score: i === 4 ? 1.5 : i,
+    }));
+    for (const row of rows) {
+      expect(decodeSimple(encodeSimple(row))).toEqual(row);
+    }
+    const alternating = [{ id: 1 }, { id: 1.5 }, { id: 2 }, { id: 2.25 }, { id: 1 }];
+    for (const row of alternating) {
+      expect(decodeSimple(encodeSimple(row))).toEqual(row);
+    }
+  });
+
+  it('round-trips nested objects with an independent header per object', () => {
+    const payload = {
+      id: 7,
+      profile: {
+        name: 'Ada',
+        active: true,
+        address: {
+          city: 'London',
+          coordinates: { latitude: 51.5072, longitude: -0.1276 },
+        },
+      },
+      metadata: { created: '2026-12-15', revision: 3 },
+    };
+
+    expect(decodeSimple(encodeSimple(payload))).toEqual(payload);
+  });
+
+  it('encodes arrays sequentially and gives objects inside arrays their own headers', () => {
+    const payload = {
+      tags: ['typescript', 'binary', 'codec'],
+      scores: [1, 2.5, -3],
+      users: [
+        { id: 1, name: 'Ada', preferences: { theme: 'dark' } },
+        { id: 2, name: 'Grace', preferences: { theme: 'light' } },
+      ],
+      groups: [
+        [{ value: 1 }, { value: 2 }],
+        [{ value: 3 }],
+      ],
+    };
+
+    expect(decodeSimple(encodeSimple(payload))).toEqual(payload);
+
+    const heterogeneous = [
+      { id: 1, name: 'Ada' },
+      { name: 'Grace', active: true },
+      { id: 3, name: 'Linus', score: 9.5 },
+    ];
+    expect(decodeSimple(encodeSimple({ heterogeneous }))).toEqual({ heterogeneous });
+    expect(decodeSimple(encodeSimple({ mixed: [{ value: 1 }, { value: 'two' }] }))).toEqual({
+      mixed: [{ value: 1 }, { value: 'two' }],
+    });
+  });
+
+  it('keeps rejecting unsupported scalar values and NUL field names on encode', () => {
+    // Prime cached encoder then pass undefined on the first key.
+    for (let i = 0; i < 3; i++) encodeSimple({ missing: 1, other: 'ok' });
+    expect(() => encodeSimple({ missing: undefined, other: 'ok' })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ nil: null })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ missing: undefined })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ big: 1n })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ 'bad\0name': 1 })).toThrowError(/NUL/);
+    expect(() => encodeSimple({ 'ключ\0x': 1 })).toThrowError(/NUL/);
+    expect(() => encodeSimple({ long: 'x'.repeat(65536) })).toThrowError(/uint16/);
+    expect(() => encodeSimple({ long: 'é'.repeat(40000) })).toThrowError(/uint16/);
+  });
+
+  it('handles UTF-8 edge cases, BOM, surrogates, and long strings consistently with TextEncoder', () => {
+    const samples: Record<string, unknown>[] = [
+      { s: '\ufeffbom' },
+      { s: 'a\u0080\u07ff\u0800\uffff😀' },
+      { s: 'привет мир '.repeat(6) }, // > 40 chars
+      { s: '🚀'.repeat(20) }, // > 40 code units
+      { s: 'x'.repeat(15) + 'é' + 'y'.repeat(15) },
+      { s: 'x'.repeat(16) },
+      { s: 'x'.repeat(17) },
+      { s: 'x'.repeat(129) },
+    ];
+    for (const sample of samples) {
+      for (let i = 0; i < 3; i++) {
+        expect(decodeSimple(encodeSimple(sample))).toEqual(sample);
+      }
+    }
+    // Lone surrogates are replaced with U+FFFD just like TextEncoder.
+    const lone = { a: 'hi\ud800lo\udfff', b: 'x'.repeat(50) + '\ud800' };
+    for (let i = 0; i < 3; i++) {
+      expect(decodeSimple(encodeSimple(lone))).toEqual({
+        a: 'hi\ufffdlo\ufffd',
+        b: 'x'.repeat(50) + '\ufffd',
       });
     }
-    it('rejects unsupported scalar values', () => {
-      expect(() => encode({ n: null })).toThrowError(/Unsupported value type/);
-      expect(() => encode({ n: undefined })).toThrowError(/Unsupported value type/);
-      expect(() => encode({ n: 1n })).toThrowError(/Unsupported value type/);
-    });
   });
 
-  describe('strings', () => {
-    it('round-trips unicode, empty, and long strings', () => {
-      const input = {
-        empty: '',
-        ascii: 'hello world',
-        unicode: 'héllo — 世界 🚀',
-        emojiPair: '👩‍👩‍👧‍👦',
-        long: 'x'.repeat(5000),
-        longUnicode: 'ж'.repeat(3000),
-        longMixed: `${'a'.repeat(4000)}—${'b'.repeat(4000)}`,
-      };
-      expect(decode(encode(input))).toEqual(input);
+  it('handles awkward and dangerous field names safely', () => {
+    const payload: Record<string, unknown> = {
+      'a"b': 1,
+      'back\\slash': 'x',
+      'line\nbreak': true,
+      'sep\u2028\u2029': 'ok',
+      'ключ': 2.5,
+      'constructor': 'ok',
+    };
+    Object.defineProperty(payload, '__proto__', {
+      value: 'proto-data', enumerable: true, configurable: true, writable: true,
     });
+    for (let i = 0; i < 3; i++) {
+      const encoded = encodeSimple(payload);
+      const decoded = decodeSimple(encoded);
+      expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+      expect(Object.hasOwn(decoded, '__proto__')).toBe(true);
+      expect(decoded['__proto__']).toBe('proto-data');
+      expect(decoded['a"b']).toBe(1);
+      expect(decoded['line\nbreak']).toBe(true);
+      expect(decoded['sep\u2028\u2029']).toBe('ok');
+    }
+
+    // Hand-crafted header with code-injection-looking field name must stay data.
+    const injection = 'x"] = (globalThis.__simplePwned = true); //';
+    const header = new Uint8Array([T_I32, ...utf8Encoder.encode(injection), 0, 0]);
+    const frame = new Uint8Array(header.byteLength + 4);
+    frame.set(header);
+    new DataView(frame.buffer).setInt32(header.byteLength, 123, true);
+    const result = decodeSimple(frame);
+    expect((globalThis as Record<string, unknown>).__simplePwned).toBeUndefined();
+    expect(result[injection]).toBe(123);
   });
 
-  describe('generated field access', () => {
-    it('handles unusual field names', () => {
-      const oddSchema = defineSchema<Record<string, unknown>>(['a"b', 'back\\slash', 'with space', 'ключ', 'line\nbreak', '__proto__']);
-      const input: Record<string, unknown> = { 'a"b': 1, 'back\\slash': 'x', 'with space': true, 'ключ': [1, 2], 'line\nbreak': false };
-      Object.defineProperty(input, '__proto__', { value: { nested: 1 }, enumerable: true, configurable: true, writable: true });
-      const output = decode(encode(input, { schema: oddSchema }), { schema: oddSchema });
-      expect(Object.keys(output)).toEqual(['a"b', 'back\\slash', 'with space', 'ключ', 'line\nbreak', '__proto__']);
-      expect(output['a"b']).toBe(1);
-      expect(output['__proto__']).toEqual({ nested: 1 });
-      expect(Object.getPrototypeOf(output)).toBe(Object.prototype);
-    });
-    it('keeps decoded rows safe from prototype pollution', () => {
-      // Simple many frame: header [I32]["__proto__"][0][0], count 1, int32 value 3.
-      const frame = new Uint8Array([
-        2, 0x5f, 0x5f, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x5f, 0x5f, 0, 0,
-        1, 0, 0, 0,
-        3, 0, 0, 0,
-      ]);
-      const out = decodeMany<Record<string, unknown>>(frame, { schema: defineSchema<Record<string, unknown>>(['__proto__'], 1) });
-      expect(Object.getPrototypeOf(out[0])).toBe(Object.prototype);
-      expect(Object.hasOwn(out[0]!, '__proto__')).toBe(true);
-      expect(out[0]!['__proto__']).toBe(3);
-    });
-    it('round-trips collections with inferred fields when the first row is missing keys', () => {
-      const input: Record<string, unknown>[] = [{ a: 1, b: 'x' }, { a: 2 }];
-      expect(decodeMany(encodeMany(input, { mode: 'columns' }))).toEqual(input);
-    });
-    it('rejects unknown header field types', () => {
-      expect(() => decode(new Uint8Array([9, 0x61, 0, 0]))).toThrowError(/Unknown field type/);
-    });
+  it('rejects malformed headers, invalid UTF-8 strings, and truncated or trailing payloads', () => {
+    // Prime cached empty decoder first.
+    decodeSimple(encodeSimple({}));
+    expect(() => decodeSimple(new Uint8Array([]))).toThrowError(/Unterminated/);
+    expect(() => decodeSimple(new Uint8Array([T_I32, 0x61]))).toThrowError(/Unterminated/);
+    expect(() => decodeSimple(new Uint8Array([9, 0x61, 0, 0]))).toThrowError(/Unknown field type/);
+    expect(() => decodeSimple(new Uint8Array([T_BOOL, 0x61, 0, 0]))).toThrowError();
+    expect(() => decodeSimple(new Uint8Array([T_I32, 0x61, 0, 0]))).toThrowError();
+    expect(() => decodeSimple(new Uint8Array([T_I32, 0x61, 0, 0, 1, 2, 3]))).toThrowError();
+    expect(() => decodeSimple(new Uint8Array([T_F64, 0x61, 0, 0, 1, 2, 3, 4, 5, 6, 7]))).toThrowError();
+    const valid = encodeSimple({ a: 1, s: 'ok', f: 1.5 }).slice();
+    expect(decodeSimple(valid)).toEqual({ a: 1, s: 'ok', f: 1.5 });
+    for (let cut = 0; cut < valid.byteLength; cut++) {
+      expect(() => decodeSimple(valid.subarray(0, cut))).toThrowError();
+    }
+    const trailing = new Uint8Array(valid.byteLength + 1);
+    trailing.set(valid);
+    expect(() => decodeSimple(trailing)).toThrowError(/trailing/);
+    const duplicate = new Uint8Array([T_I32, 0x61, 0, T_I32, 0x61, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(() => decodeSimple(duplicate)).toThrowError(/Duplicate/);
+    // Invalid UTF-8 in a field name.
+    expect(() => decodeSimple(new Uint8Array([T_I32, 0xff, 0, 0]))).toThrowError();
+    // Invalid UTF-8 in a payload string (overlong, surrogate, lone continuation, truncated 3-byte).
+    for (const bad of [
+      [0xc0, 0xaf],
+      [0xc2],
+      [0xe0, 0x80, 0xaf],
+      [0xe2],
+      [0xe2, 0x82],
+      [0xed, 0xa0, 0x80],
+      [0x80],
+      [0xf0],
+      [0xf4, 0x90, 0x80, 0x80],
+      [0x61, 0x62, 0x63, 0xe2],
+    ]) {
+      const frame = new Uint8Array([T_STR, 0x73, 0, 0, bad.length, 0, ...bad]);
+      expect(() => decodeSimple(frame)).toThrowError();
+    }
+    // String length larger than remaining bytes.
+    const badString = new Uint8Array([T_STR, 0x73, 0, 0, 0xff, 0xff, 0x61]);
+    expect(() => decodeSimple(badString)).toThrowError();
   });
 
-  describe('Phase 3 extensions', () => {
-    it('rejects omitFieldNames because the simple format always carries field names', () => {
-      const input: User = { id: 42, name: 'Alice', active: true };
-      expect(() => encode(input, { schema, omitFieldNames: true })).toThrowError(/not supported/);
-      expect(() => encode(input, { omitFieldNames: true })).toThrowError(/not supported/);
-    });
+  it('grows buffers safely when a string is followed by fixed-size fields', () => {
+    const big = (ch: string): string => ch.repeat(60_000);
+    const payload = { a: big('a'), count: 7, b: big('b'), score: 2.5, c: big('c'), flag: true };
+    expect(decodeSimple(encodeSimple(payload))).toEqual(payload);
+    expect(decodeSimple(encodeSimple(payload))).toEqual(payload);
+    expect(decodeSimple(encodeSimple(payload))).toEqual(payload);
+    const unicodeBig = { a: 'ё'.repeat(30_000), n: 1, b: 'ж'.repeat(30_000), m: 2, c: 'ы'.repeat(30_000) };
+    for (let i = 0; i < 3; i++) expect(decodeSimple(encodeSimple(unicodeBig))).toEqual(unicodeBig);
 
-    it('round-trips homogeneous and mixed columns in TypedColumns mode', () => {
-      const rows = Array.from({ length: 13 }, (_, i) => ({
-        id: i - 5,
-        flag: i % 2 === 0,
-        score: i === 3 ? NaN : i === 4 ? Infinity : i * 1.25,
-        label: i % 3 === 0 ? `item-${i}` : `café-${i}`,
-        mixed: i % 2 === 0 ? i : `s-${i}`,
-      }));
-      const colSchema = defineSchema(['id', 'flag', 'score', 'label', 'mixed']);
-      const bytes = encodeMany(rows, { schema: colSchema, mode: 'columns' });
-      const out = decodeMany(bytes, { schema: colSchema });
-      expect(out.length).toBe(rows.length);
-      for (let i = 0; i < rows.length; i++) {
-        expect(out[i]!.id).toBe(rows[i]!.id);
-        expect(out[i]!.flag).toBe(rows[i]!.flag);
-        if (Number.isNaN(rows[i]!.score)) expect(Number.isNaN(out[i]!.score as number)).toBe(true);
-        else expect(out[i]!.score).toBe(rows[i]!.score);
-        expect(out[i]!.label).toBe(rows[i]!.label);
-        expect(out[i]!.mixed).toBe(rows[i]!.mixed);
+    const rows = Array.from({ length: 20 }, (_, i) => ({
+      text: `${i}-${'x'.repeat(5000)}`,
+      count: i,
+      score: i + 0.5,
+      flag: i % 2 === 0,
+    }));
+    expect(decodeSimpleMany(encodeSimpleMany(rows))).toEqual(rows);
+
+    const trailingStrRows = Array.from({ length: 20 }, (_, i) => ({
+      count: i,
+      text: `${i}-${'y'.repeat(5000)}`,
+    }));
+    expect(decodeSimpleMany(encodeSimpleMany(trailingStrRows))).toEqual(trailingStrRows);
+
+    const manyNumeric = Array.from({ length: 10_000 }, (_, i) => ({ a: i, b: i * 0.5 }));
+    expect(decodeSimpleMany(encodeSimpleMany(manyNumeric))).toEqual(manyNumeric);
+  });
+
+  it('produces identical bytes on every sighting of a layout', () => {
+    const samples: Record<string, unknown>[] = [
+      { id: 1, name: 'Ada', active: true, score: 98.75 },
+      { text: 'héllo 世界', n: -5, f: 0.1 },
+      { user: { id: 1, tags: ['a', 'b'] }, n: 2 },
+      { rows: [{ a: 1 }, { a: 2 }], label: 'x' },
+    ];
+    for (const sample of samples) {
+      const frames: Uint8Array[] = [];
+      for (let i = 0; i < 5; i++) frames.push(encodeSimple(sample).slice());
+      for (const frame of frames) {
+        expect(Array.from(frame)).toEqual(Array.from(frames[0]!));
+        expect(decodeSimple(frame)).toEqual(sample);
       }
-    });
+    }
+    const a = { id: 1, name: 'a' };
+    const b = { id: 2, label: 'b', ok: true };
+    for (let i = 0; i < 6; i++) {
+      expect(decodeSimple(encodeSimple(a))).toEqual(a);
+      expect(decodeSimple(encodeSimple(b))).toEqual(b);
+    }
+  });
 
-    it('round-trips large float64 numeric arrays via Tag.Float64Array', () => {
-      const samples = Array.from({ length: 32 }, (_, i) => (i === 5 ? NaN : i === 6 ? -Infinity : Math.sin(i * 0.25)));
-      const out = decode<{ samples: number[] }>(encode({ samples }));
-      expect(Array.isArray(out.samples)).toBe(true);
-      expect(out.samples.length).toBe(samples.length);
-      for (let i = 0; i < samples.length; i++) {
-        if (Number.isNaN(samples[i])) expect(Number.isNaN(out.samples[i])).toBe(true);
-        else expect(out.samples[i]).toBe(samples[i]);
+  it('rejects objects exceeding the documented field limit before emitting an invalid frame', () => {
+    const tooWide: Record<string, unknown> = {};
+    for (let i = 0; i < 4097; i++) tooWide[`f${i}`] = i;
+    expect(() => encodeSimple(tooWide)).toThrowError(/Too many fields/);
+    expect(() => encodeSimpleMany([tooWide])).toThrowError(/Too many fields/);
+  });
+
+  it('ignores enumerable properties added to Object.prototype', () => {
+    Object.defineProperty(Object.prototype, '__codecPollution', { value: 9, enumerable: true, configurable: true, writable: true });
+    try {
+      const input = { id: 1 };
+      const decoded = decodeSimple(encodeSimple(input));
+      expect(Object.keys(decoded)).toEqual(['id']);
+      expect(decoded.id).toBe(1);
+      expect(Object.hasOwn(decoded, '__codecPollution')).toBe(false);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).__codecPollution;
+    }
+  });
+
+  it('handles objects wider than the initial scratch capacity', () => {
+    const wide: Record<string, unknown> = {};
+    for (let i = 0; i < 700; i++) {
+      wide[`f${i}`] = i % 3 === 0 ? i : i % 3 === 1 ? `s${i}` : i + 0.5;
+    }
+    for (let i = 0; i < 4; i++) expect(decodeSimple(encodeSimple(wide))).toEqual(wide);
+  });
+
+  it('encodes null-prototype and class-instance objects with own-property semantics', () => {
+    const bare = Object.create(null) as Record<string, unknown>;
+    bare.id = 1; bare.name = 'bare';
+    expect(decodeSimple(encodeSimple(bare))).toEqual({ id: 1, name: 'bare' });
+
+    class Point { x = 1; y = 2.5; }
+    Object.defineProperty(Point.prototype, 'z', { value: 3, enumerable: true, configurable: true });
+    for (let i = 0; i < 3; i++) {
+      const decoded = decodeSimple(encodeSimple(new Point() as unknown as Record<string, unknown>));
+      expect(decoded).toEqual({ x: 1, y: 2.5 });
+    }
+  });
+
+  it('preserves own enumerable property semantics when checking cached shapes', () => {
+    const inherited = Object.create({ inherited: true }) as Record<string, unknown>;
+    inherited.id = 1;
+    const encoded = encodeSimple(inherited);
+    const decoded = decodeSimple(encoded);
+    expect(Object.keys(decoded)).toEqual(['id']);
+    expect(decoded.id).toBe(1);
+    expect(Object.hasOwn(decoded, 'inherited')).toBe(false);
+
+    const sameKeysDifferentOrder = { name: 'Ada', id: 1 };
+    const first = { id: 1, name: 'Ada' };
+    encodeSimple(first);
+    expect(decodeSimple(encodeSimple(sameKeysDifferentOrder))).toEqual(sameKeysDifferentOrder);
+  });
+
+  it('round-trips homogeneous and heterogeneous collections in one frame', () => {
+    const rows = Array.from({ length: 25 }, (_, i) => ({
+      id: i + 1,
+      score: i % 5 === 0 ? i : i * 1.5,
+      active: i % 2 === 0,
+      label: i % 3 === 0 ? `значение-${i}` : `row-${i}`,
+    }));
+    const frame = encodeSimpleMany(rows).slice();
+    // Second call exercises validated single-pass fast path.
+    expect(Array.from(encodeSimpleMany(rows))).toEqual(Array.from(frame));
+    expect(decodeSimpleMany(frame)).toEqual(rows);
+    expect(Object.keys(decodeSimpleMany(frame)[0]!)).toEqual(['id', 'score', 'active', 'label']);
+
+    // Int-to-float promotion when lastManyShape was previously I32.
+    expect(decodeSimpleMany(encodeSimpleMany([{ v: 1 }, { v: 2 }]))).toEqual([{ v: 1 }, { v: 2 }]);
+    expect(decodeSimpleMany(encodeSimpleMany([{ v: 1 }, { v: 2.5 }]))).toEqual([{ v: 1 }, { v: 2.5 }]);
+
+    expect(decodeSimpleMany(encodeSimpleMany([]))).toEqual([]);
+    expect(decodeSimpleMany(encodeSimpleMany([{}, {}]))).toEqual([{}, {}]);
+    expect(() => encodeSimpleMany([{} as Record<string, unknown>, [] as unknown as Record<string, unknown>])).toThrowError(/plain objects/);
+
+    expect(decodeSimpleMany(encodeSimpleMany([{ a: 1 }, { a: 'x' }]))).toEqual([{ a: 1 }, { a: 'x' }]);
+    expect(decodeSimpleMany(encodeSimpleMany([{ a: 1 }, { b: 1 }]))).toEqual([{ a: 1 }, { b: 1 }]);
+    expect(decodeSimpleMany(encodeSimpleMany([{ a: 1 }, { a: 1, b: 2 }]))).toEqual([{ a: 1 }, { a: 1, b: 2 }]);
+  });
+
+  it('rejects malformed collection frames', () => {
+    const rows = [{ id: 1, name: 'a' }, { id: 2, name: 'b' }];
+    const frame = encodeSimpleMany(rows).slice();
+    expect(() => decodeSimpleMany(frame.subarray(0, frame.byteLength - 1))).toThrowError();
+    const trailing = new Uint8Array(frame.byteLength + 1);
+    trailing.set(frame);
+    expect(() => decodeSimpleMany(trailing)).toThrowError(/trailing/);
+    const inflated = new Uint8Array(frame);
+    // Header: [I32,'id',0] + [STR,'name',0] + final 0 = 11 bytes, then uint32 count.
+    new DataView(inflated.buffer).setUint32(11, 1_000_000, true);
+    expect(() => decodeSimpleMany(inflated)).toThrowError(/remaining input/);
+  });
+
+  it('benchmarks binary codec against JSON by workload category (informational)', () => {
+    type FieldKind = 'ascii' | 'unicode' | 'numeric' | 'mixed';
+    interface BenchRow {
+      category: string;
+      workload: string;
+      items: number;
+      'bin batch/s': number;
+      'JSON batch/s': number;
+      'bin obj/s': number;
+      'JSON obj/s': number;
+      speedup: string;
+      'bin B/obj': number | string;
+      'JSON B/obj': number | string;
+    }
+    const results: BenchRow[] = [];
+    const ROUNDS = 5;
+
+    const makeObject = (kind: FieldKind, fieldCount: number, index: number): Record<string, unknown> => {
+      const value: Record<string, unknown> = {};
+      for (let i = 0; i < fieldCount; i++) {
+        const key = `f${i}`;
+        if (kind === 'ascii') value[key] = `text-${index}-${i}`;
+        else if (kind === 'unicode') value[key] = `значение-${index}-${i}-世界`;
+        else if (kind === 'numeric') value[key] = i % 2 === 0 ? index * 31 + i : (index + i) * 1.25;
+        else if (i % 4 === 0) value[key] = index % 2 === 0;
+        else if (i % 4 === 1) value[key] = index * 13 + i;
+        else if (i % 4 === 2) value[key] = (index + i) * 0.5;
+        else value[key] = `row-${index}-${i}`;
       }
-    });
+      return value;
+    };
 
-    it('supports zero-copy encodeTo and encodeManyTo with reusable Writer', async () => {
-      const { encodeTo, encodeManyTo, Writer } = await import('../src/index.js');
-      const writer = new Writer();
-      const input: User = { id: 9, name: 'Grace', active: true };
-      const view = encodeTo(input, writer, { schema });
-      expect(decode<User>(view, { schema })).toEqual(input);
+    const makeRows = (kind: FieldKind, fieldCount: number, rowCount: number): Record<string, unknown>[] =>
+      Array.from({ length: rowCount }, (_, i) => makeObject(kind, fieldCount, i));
 
-      writer.reset();
-      const list: User[] = [
-        { id: 1, name: 'A', active: true },
-        { id: 2, name: 'B', active: false },
-        { id: 3, name: 'C', active: true },
-        { id: 4, name: 'D', active: false },
-      ];
-      const colView = encodeManyTo(list, writer, { schema, mode: 'columns' });
-      expect(decodeMany<User>(colView, { schema })).toEqual(list);
-    });
+    let sink: unknown;
+    const time = (fn: () => unknown, iterations: number): number => {
+      const start = performance.now();
+      let result: unknown;
+      for (let i = 0; i < iterations; i++) result = fn();
+      sink = result;
+      return performance.now() - start;
+    };
 
-    it('encodes recursive [header][data] structs and homogeneous arrays by default with heterogeneous fallback', () => {
-      const payload = {
-        ints: [1, -2, 300, 4096],
-        flags: [true, false, true, true, false, false, true, false, true],
-        labels: ['alpha', 'beta', 'gamma'],
-        routes: [
-          { path: '/a', methods: ['GET'], auth: { required: true, roles: ['admin'] } },
-          { path: '/b', methods: ['POST', 'PUT'], auth: { required: false, roles: ['user'] } },
-          { path: '/c', methods: ['DELETE'], auth: { required: true, roles: ['admin', 'ops'] } },
-        ],
-        customMixed: [
-          { type: 'stdout', color: false },
-          { type: 'file', path: '/var/log/app.log', rotate: { keep: 7 } },
-          'raw-entry',
-          42,
-        ],
-      };
+    const median = (values: number[]): number => {
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted[sorted.length >> 1]!;
+    };
 
-      const bytes = encode(payload);
-      // "methods" appears only once in the payload for all 3 homogeneous route structs.
-      const firstIdx = indexOfBytes(bytes, 'methods');
-      expect(firstIdx).toBeGreaterThan(-1);
-      expect(indexOfBytes(bytes, 'methods', firstIdx + 1)).toBe(-1);
+    const measurePair = (binary: () => unknown, json: () => unknown, iterations: number): [number, number] => {
+      // Time-based warmup gives generated encoders/decoders enough calls to tier up
+      // on fast and slow machines alike (a fixed small call count skews single-object rows).
+      const warmStart = performance.now();
+      do {
+        sink = binary();
+        sink = json();
+      } while (performance.now() - warmStart < 30);
+      const binaryTimes: number[] = [];
+      const jsonTimes: number[] = [];
+      for (let round = 0; round < ROUNDS; round++) {
+        if (round % 2 === 0) {
+          binaryTimes.push(time(binary, iterations));
+          jsonTimes.push(time(json, iterations));
+        } else {
+          jsonTimes.push(time(json, iterations));
+          binaryTimes.push(time(binary, iterations));
+        }
+      }
+      return [median(binaryTimes), median(jsonTimes)];
+    };
 
-      expect(decode(bytes)).toEqual(payload);
-    });
+    const utf8Bytes = (text: string): number => utf8Encoder.encode(text).byteLength;
 
+    const speedupText = (binaryOps: number, jsonOps: number): string => {
+      const ratio = binaryOps / jsonOps;
+      return ratio >= 1 ? `${ratio.toFixed(2)}x faster` : `${(1 / ratio).toFixed(2)}x slower`;
+    };
 
-  });
+    const report = (
+      category: string, workload: string, items: number, iterations: number,
+      binary: () => unknown, json: () => unknown, binaryBytes: number | null, jsonBytes: number | null,
+    ): void => {
+      const [binaryMs, jsonMs] = measurePair(binary, json, iterations);
+      const binaryBatches = iterations * 1000 / binaryMs;
+      const jsonBatches = iterations * 1000 / jsonMs;
+      results.push({
+        category,
+        workload,
+        items,
+        'bin batch/s': Math.round(binaryBatches),
+        'JSON batch/s': Math.round(jsonBatches),
+        'bin obj/s': Math.round(binaryBatches * items),
+        'JSON obj/s': Math.round(jsonBatches * items),
+        speedup: speedupText(binaryBatches, jsonBatches),
+        'bin B/obj': binaryBytes === null ? '-' : Number((binaryBytes / items).toFixed(2)),
+        'JSON B/obj': jsonBytes === null ? '-' : Number((jsonBytes / items).toFixed(2)),
+      });
+    };
 
-  describe('regressions', () => {
-    it('preserves leading BOM characters in string values and field names', () => {
-      const payload = {
-        '\uFEFFkey': '\uFEFFvalue',
-        nested: { '\uFEFFnested': '\uFEFFx' },
-        rows: [{ '\uFEFFfield': '\uFEFFrow' }],
-      };
-      expect(decode(encode(payload))).toEqual(payload);
-    });
+    const sizes = [3, 6, 12, 30];
+    const singleCases: { label: string; kind: FieldKind; fields: number }[] = [
+      ...sizes.map((fields) => ({ label: `${fields} mixed fields`, kind: 'mixed' as const, fields })),
+      { label: '6 ascii fields', kind: 'ascii', fields: 6 },
+      { label: '6 unicode fields', kind: 'unicode', fields: 6 },
+      { label: '6 numeric fields', kind: 'numeric', fields: 6 },
+    ];
 
-    it('preserves negative zero in scalars, arrays, and typed columns', () => {
-      const payload = { scalar: -0, list: [1, -0], mixed: [-0, 1.5] };
-      const out = decode<{ scalar: number; list: number[]; mixed: number[] }>(encode(payload));
-      expect(Object.is(out.scalar, -0)).toBe(true);
-      expect(Object.is(out.list[1], -0)).toBe(true);
-      expect(Object.is(out.mixed[0], -0)).toBe(true);
+    for (const { label, kind, fields } of singleCases) {
+      const sample = makeObject(kind, fields, 1);
+      const encoded = encodeSimple(sample).slice();
+      const json = JSON.stringify(sample);
+      const binaryBytes = encoded.byteLength;
+      const jsonBytes = utf8Bytes(json);
+      expect(decodeSimple(encoded)).toEqual(sample);
+      report('single object', `${label} encode`, 1, 2000,
+        () => encodeSimple(sample), () => JSON.stringify(sample), binaryBytes, jsonBytes);
+      report('single object', `${label} decode`, 1, 2000,
+        () => decodeSimple(encoded), () => JSON.parse(json), binaryBytes, jsonBytes);
+      report('single object', `${label} round trip`, 1, 2000,
+        () => decodeSimple(encodeSimple(sample)), () => JSON.parse(JSON.stringify(sample)), binaryBytes, jsonBytes);
+    }
 
-      const rows = Array.from({ length: 5 }, (_, i) => ({ id: i, score: i === 1 ? -0 : i }));
-      const colSchema = defineSchema(['id', 'score']);
-      const colOut = decodeMany<{ id: number; score: number }>(
-        encodeMany(rows, { schema: colSchema, mode: 'columns' }),
-        { schema: colSchema },
-      );
-      expect(Object.is(colOut[1]!.score, -0)).toBe(true);
-    });
+    const repeatedRows = makeRows('mixed', 6, 1000);
+    const repeatedEncoded = repeatedRows.map((row) => encodeSimple(row).slice());
+    const repeatedJsonStrings = repeatedRows.map((row) => JSON.stringify(row));
+    const repeatedBinaryBytes = repeatedEncoded.reduce((sum, bytes) => sum + bytes.byteLength, 0);
+    const repeatedJsonBytes = repeatedJsonStrings.reduce((sum, text) => sum + utf8Bytes(text), 0);
+    report('repeated objects', '1000 rows encode (per-row frames)', 1000, 10,
+      () => { for (const row of repeatedRows) encodeSimple(row); },
+      () => { for (const row of repeatedRows) JSON.stringify(row); },
+      repeatedBinaryBytes, repeatedJsonBytes);
+    report('repeated objects', '1000 rows decode (per-row frames)', 1000, 10,
+      () => repeatedEncoded.map((bytes) => decodeSimple(bytes)),
+      () => repeatedJsonStrings.map((text) => JSON.parse(text)),
+      repeatedBinaryBytes, repeatedJsonBytes);
+    report('repeated objects', '1000 rows round trip (per-row)', 1000, 10,
+      () => { for (const row of repeatedRows) decodeSimple(encodeSimple(row)); },
+      () => { for (const row of repeatedRows) JSON.parse(JSON.stringify(row)); },
+      repeatedBinaryBytes, repeatedJsonBytes);
 
-    it('enforces decode limits even when header caches were warmed', () => {
-      const bytes = encode({ aa: 1, bb: 2, cc: 3 });
-      decode(bytes);
-      expect(() => decode(bytes, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
-      expect(() => decode(bytes, { limits: { maxCollectionLength: 2 } })).toThrowError(/limit/i);
-      expect(() => decode(bytes, { limits: { maxStringBytes: 1 } })).toThrowError(/too long/i);
+    for (const fields of sizes) {
+      const rows = makeRows('mixed', fields, 1000);
+      const frame = encodeSimpleMany(rows).slice();
+      const json = JSON.stringify(rows);
+      const binaryBytes = frame.byteLength;
+      const jsonBytes = utf8Bytes(json);
+      expect(decodeSimpleMany(frame)).toEqual(rows);
+      report('collection frame', `${fields} fields encode`, 1000, 10,
+        () => encodeSimpleMany(rows), () => JSON.stringify(rows), binaryBytes, jsonBytes);
+      report('collection frame', `${fields} fields decode`, 1000, 10,
+        () => decodeSimpleMany(frame), () => JSON.parse(json), binaryBytes, jsonBytes);
+      report('collection frame', `${fields} fields round trip`, 1000, 10,
+        () => decodeSimpleMany(encodeSimpleMany(rows)), () => JSON.parse(JSON.stringify(rows)), binaryBytes, jsonBytes);
+    }
 
-      const nested = encode({ o: { aa: 1, bb: 2, cc: 3 } });
-      decode(nested);
-      expect(() => decode(nested, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
-      expect(() => decode(nested, { limits: { maxCollectionLength: 2 } })).toThrowError(/limit/i);
-      expect(() => decode(nested, { limits: { maxStringBytes: 1 } })).toThrowError(/maxStringBytes/);
+    {
+      const sample = makeObject('mixed', 6, 1);
+      const retained = encodeSimple(sample).slice();
+      const json = JSON.stringify(sample);
+      report('retained output', 'single object encode + copy', 1, 2000,
+        () => encodeSimple(sample).slice(), () => JSON.stringify(sample), retained.byteLength, utf8Bytes(json));
+      report('retained output', 'single object retained round trip', 1, 2000,
+        () => decodeSimple(encodeSimple(sample).slice()), () => JSON.parse(JSON.stringify(sample)), retained.byteLength, utf8Bytes(json));
 
-      const structArray = encode({ r: [{ aa: 1, bb: 2, cc: 3 }, { aa: 4, bb: 5, cc: 6 }] });
-      decode(structArray);
-      expect(() => decode(structArray, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
-      expect(() => decode(structArray, { limits: { maxStringBytes: 1 } })).toThrowError(/maxStringBytes/);
-    });
+      const rows = makeRows('mixed', 6, 1000);
+      const frame = encodeSimpleMany(rows).slice();
+      const jsonRows = JSON.stringify(rows);
+      report('retained output', 'collection encode + copy', 1000, 10,
+        () => encodeSimpleMany(rows).slice(), () => JSON.stringify(rows), frame.byteLength, utf8Bytes(jsonRows));
+    }
 
-    it('validates schemaVersion before using the header write cache', () => {
-      expect(() => encode({ a: 1 }, { schemaVersion: 1.5 })).toThrowError(/uint16/);
-      expect(() => encode({ a: 1 }, { schemaVersion: Number.NaN })).toThrowError(/uint16/);
+    {
+      const COLD_LAYOUTS = 100;
+      const COLD_WARMUP_ROUNDS = 5;
+      const coldSets = Array.from({ length: COLD_WARMUP_ROUNDS + ROUNDS }, (_, round) =>
+        Array.from({ length: COLD_LAYOUTS }, (_, i) => {
+          const value: Record<string, unknown> = {};
+          const seed = round * COLD_LAYOUTS + i;
+          for (let f = 0; f < 6; f++) {
+            const key = `c${seed}_f${f}`;
+            if (f % 4 === 0) value[key] = seed % 2 === 0;
+            else if (f % 4 === 1) value[key] = seed * 13 + f;
+            else if (f % 4 === 2) value[key] = (seed + f) * 0.5;
+            else value[key] = `row-${seed}-${f}`;
+          }
+          return value;
+        }));
+      const binaryTimes: number[] = [];
+      const jsonTimes: number[] = [];
+      for (let round = 0; round < COLD_WARMUP_ROUNDS + ROUNDS; round++) {
+        const set = coldSets[round]!;
+        const orders = round % 2 === 0 ? ['binary', 'json'] : ['json', 'binary'];
+        for (const order of orders) {
+          const start = performance.now();
+          if (order === 'binary') {
+            for (let i = 0; i < set.length; i++) encodeSimple(set[i]!);
+          } else {
+            for (let i = 0; i < set.length; i++) JSON.stringify(set[i]);
+          }
+          const elapsed = performance.now() - start;
+          if (round >= COLD_WARMUP_ROUNDS) (order === 'binary' ? binaryTimes : jsonTimes).push(elapsed);
+        }
+      }
+      const binaryOps = COLD_LAYOUTS * 1000 / median(binaryTimes);
+      const jsonOps = COLD_LAYOUTS * 1000 / median(jsonTimes);
+      results.push({
+        category: 'cold encode',
+        workload: '6 mixed fields, fresh layout each op',
+        items: 1,
+        'bin batch/s': Math.round(binaryOps),
+        'JSON batch/s': Math.round(jsonOps),
+        'bin obj/s': Math.round(binaryOps),
+        'JSON obj/s': Math.round(jsonOps),
+        speedup: speedupText(binaryOps, jsonOps),
+        'bin B/obj': '-',
+        'JSON B/obj': '-',
+      });
+    }
 
-      const mutableSchema = { fields: ['a'], version: 0 };
-      encode({ a: 1 }, { schema: mutableSchema as unknown as ObjectSchema<{ a: number }> });
-      mutableSchema.version = 0.5;
-      expect(() => encode({ a: 2 }, { schema: mutableSchema as unknown as ObjectSchema<{ a: number }> })).toThrowError(/uint16/);
-    });
-
-    it('rejects unsupported advanced value types consistently', () => {
-      expect(() => encode({ n: 2n ** 8200n })).toThrowError(/Unsupported value type/);
-      expect(() => encode({ n: null })).toThrowError(/Unsupported value type/);
-    });
-  });
+    expect(sink).toBeDefined();
+    console.table(results);
+  }, 60_000);
 });

@@ -3,13 +3,13 @@
 // Regression tests for the fixes applied on top of the reviewed revision:
 //   1. compiled key checks are prototype-pollution safe (was: inherited keys could
 //      fill a missing trailing own-key slot and embed inherited values)
-//   2. getters that change value between the schema scan and the write are rejected
+//   2. getters that change value between the field scan and the write are rejected
 //      instead of silently emitting a type/payload mismatch
 //   3. encode/decode recursion is depth-capped (RangeError instead of stack overflow)
-//   4. decodeMany validates every row against a supplied schema, not just rows[0]
+//   4. reentrant encoding from getters is isolated from the outer encode state
 
-import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from '../src/simple.js';
-import { decode, decodeMany, defineSchema, encode, encodeMany, encodeManyTo, encodeTo, Writer } from '../src/index.js';
+import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from '../src/codec.js';
+import { decode, decodeMany, encode, encodeMany } from '../src/index.js';
 
 function withProtoPollution<T>(key: string, value: unknown, fn: () => T): T {
   Object.defineProperty(Object.prototype, key, {
@@ -79,7 +79,7 @@ describe('compiled encoder pollution safety', () => {
   });
 });
 
-describe('value stability between schema scan and write', () => {
+describe('value stability between field scan and write', () => {
   it('throws when a getter returns a different value on the write pass', () => {
     let flip = false;
     const obj: Record<string, unknown> = {};
@@ -91,7 +91,7 @@ describe('value stability between schema scan and write', () => {
     // property twice; the write must refuse to emit a mismatched frame.
     const holder = Object.create({ marker: true }) as Record<string, unknown>;
     holder.gg = obj;
-    expect(() => encodeSimple(holder)).toThrowError(/changed between schema scan and write/);
+    expect(() => encodeSimple(holder)).toThrowError(/changed between field scan and write/);
   });
 
   it('encodes getters whose value is stable across reads', () => {
@@ -145,32 +145,6 @@ describe('encode/decode depth caps', () => {
   });
 });
 
-describe('encode and decode schema validation scope', () => {
-  it('rejects decodeMany recursive frames whose later rows violate the supplied schema', () => {
-    const bytes = encodeSimpleMany([{ a: 1 }, { b: 'x' }]);
-    expect(() => decodeMany(bytes, { schema: { fields: ['a'], version: 1 } }))
-      .toThrowError(/schema does not match/i);
-  });
-
-  it('accepts homogeneous frames whose rows all match the supplied schema', () => {
-    const bytes = encodeSimpleMany([{ a: 1 }, { a: 2 }]);
-    const rows = decodeMany(bytes, { schema: { fields: ['a'], version: 1 } });
-    expect(rows.length).toBe(2);
-    expect(rows[1]!.a).toBe(2);
-  });
-
-  it('validates schema fields on encode, encodeTo, encodeMany, and encodeManyTo', () => {
-    const expected = defineSchema<{ a: number; b: string }>(['a', 'b'], 1);
-    expect(() => encode({ b: 'x', a: 1 } as never, { schema: expected })).toThrowError(/schema does not match/i);
-    expect(() => encodeTo({ b: 'x', a: 1 } as never, new Writer(), { schema: expected })).toThrowError(/schema does not match/i);
-    expect(() => encodeMany([{ a: 1, b: 'x' }, { a: 2 }] as never, { schema: expected })).toThrowError(/schema does not match/i);
-    expect(() => encodeManyTo([{ a: 1, b: 'x' }, { a: 2 }] as never, new Writer(), { schema: expected })).toThrowError(/schema does not match/i);
-    expect(decode(encode({ a: 1, b: 'x' }, { schema: expected }), { schema: expected })).toEqual({ a: 1, b: 'x' });
-    expect(decodeMany(encodeMany([{ a: 1, b: 'x' }], { schema: expected }), { schema: expected })).toEqual([{ a: 1, b: 'x' }]);
-    expect(decodeMany(encodeMany([], { schema: expected }), { schema: expected })).toEqual([]);
-  });
-});
-
 describe('truncated array count bounds guards', () => {
   it('rejects inflated counts in kind 0, kind 1, and kind 2 frames before allocating', () => {
     // [0, 0xfe, kind, ... , count=1_000_000]
@@ -182,6 +156,26 @@ describe('truncated array count bounds guards', () => {
     expect(() => decodeSimpleMany(kind2)).toThrowError(/exceeds remaining input/i);
   });
 
+  it('rejects zero-field and primitive-string zero-byte amplification frames', () => {
+    // Flat homogeneous zero-field frame: empty header + count=1_000_000, no row bytes.
+    expect(() => decodeSimpleMany(new Uint8Array([0, 0x40, 0x42, 0x0f, 0x00])))
+      .toThrowError(/exceeds remaining input/i);
+    // Kind 1 homogeneous zero-field array: empty header + count=1_000_000, no row bytes.
+    expect(() => decodeSimpleMany(new Uint8Array([0, 0xfe, 1, 0, 0x40, 0x42, 0x0f, 0x00])))
+      .toThrowError(/exceeds remaining input/i);
+    // Kind 3 primitive string array claiming 1_000_000 strings with no string bytes.
+    expect(() => decodeSimpleMany(new Uint8Array([0, 0xfe, 3, 4, 0x40, 0x42, 0x0f, 0x00])))
+      .toThrowError(/Truncated|remaining input/i);
+  });
+
+  it('round-trips zero-field collections using one wire byte per row', () => {
+    const rows = [{}, {}, {}];
+    const frame = encodeSimpleMany(rows);
+    expect(frame.byteLength).toBe(10); // prefix 2 + kind 1 + count 4 + 3 headers
+    expect(decodeSimpleMany(frame)).toEqual(rows);
+    expect(decodeSimple(encodeSimple({ rows: [{}, {}] }))).toEqual({ rows: [{}, {}] });
+  });
+
   it('rejects truncated trailing composite collection row cleanly', () => {
     const rows = [{ a: 1, tags: ['x', 'y'] }, { a: 2, tags: ['z'] }];
     const full = encodeSimpleMany(rows).slice();
@@ -190,5 +184,140 @@ describe('truncated array count bounds guards', () => {
     decodeSimpleMany(full);
     const truncated = full.subarray(0, full.byteLength - 2);
     expect(() => decodeSimpleMany(truncated)).toThrow();
+  });
+});
+
+describe('reentrant encoding from getters', () => {
+  it('isolates reentrant encodeSimple calls from the outer encode state', () => {
+    const inner = { name: 'inner', values: [1, 2, 3] };
+    let innerBytes = new Uint8Array(0);
+    const outer: Record<string, unknown> = {};
+    Object.defineProperty(outer, 'first', {
+      enumerable: true, configurable: true,
+      get() { innerBytes = encodeSimple(inner).slice(); return 'outer'; },
+    });
+    outer.second = 42;
+    expect(decodeSimple(encodeSimple(outer))).toEqual({ first: 'outer', second: 42 });
+    expect(decodeSimple(innerBytes)).toEqual(inner);
+    // Second call exercises the cached/compiled path for the same shape.
+    expect(decodeSimple(encodeSimple(outer))).toEqual({ first: 'outer', second: 42 });
+  });
+
+  it('isolates reentrant encodeSimpleMany calls from nested getters', () => {
+    const inner = { nested: 'ok' };
+    let innerBytes = new Uint8Array(0);
+    const row: Record<string, unknown> = {};
+    Object.defineProperty(row, 'id', {
+      enumerable: true, configurable: true,
+      get() { innerBytes = encodeSimple(inner).slice(); return 7; },
+    });
+    row.name = 'x';
+    expect(decodeSimpleMany(encodeSimpleMany([row]))).toEqual([{ id: 7, name: 'x' }]);
+    expect(decodeSimple(innerBytes)).toEqual(inner);
+
+    let nestedMany = new Uint8Array(0);
+    const holder: Record<string, unknown> = {};
+    Object.defineProperty(holder, 'tick', {
+      enumerable: true, configurable: true,
+      get() { nestedMany = encodeSimpleMany([{ z: 1 }, { z: 2 }]).slice(); return true; },
+    });
+    holder.after = 'done';
+    expect(decodeSimple(encodeSimple(holder))).toEqual({ tick: true, after: 'done' });
+    expect(decodeSimpleMany(nestedMany)).toEqual([{ z: 1 }, { z: 2 }]);
+  });
+});
+
+describe('getter mutation behavior', () => {
+  it('observes sibling changes made by an earlier getter', () => {
+    const make = (): Record<string, unknown> => {
+      const value: Record<string, unknown> = {};
+      Object.defineProperty(value, 'first', {
+        enumerable: true, configurable: true,
+        get() { value.second = 'changed'; return 1; },
+      });
+      value.second = 'initial';
+      return value;
+    };
+    expect(decodeSimple(encodeSimple(make()))).toEqual({ first: 1, second: 'changed' });
+    expect(decodeSimple(encodeSimple(make()))).toEqual({ first: 1, second: 'changed' });
+  });
+
+  it('rejects prototype mutation driven by a getter', () => {
+    const value: Record<string, unknown> = {};
+    Object.defineProperty(value, 'a', {
+      enumerable: true, configurable: true,
+      get() { Object.setPrototypeOf(value, { leaked: 'no' }); return 1; },
+    });
+    value.b = 2;
+    expect(() => encodeSimple(value)).toThrowError(/prototype changed/i);
+  });
+});
+
+describe('canonical boolean decoding', () => {
+  it('rejects non-canonical scalar booleans on the cold and compiled paths', () => {
+    const valid = new Uint8Array([1, 98, 0, 0, 1]); // header: bool b, payload true
+    decodeSimple(valid);
+    decodeSimple(valid);
+    expect(() => decodeSimple(new Uint8Array([1, 98, 0, 0, 2]))).toThrowError(/boolean/i);
+  });
+
+  it('rejects non-canonical booleans in homogeneous rows and primitive arrays', () => {
+    const many = Uint8Array.from(encodeSimpleMany([{ b: true }, { b: false }]));
+    decodeSimpleMany(many);
+    decodeSimpleMany(many);
+    const badMany = many.slice();
+    badMany[badMany.byteLength - 1] = 2;
+    expect(() => decodeSimpleMany(badMany)).toThrowError(/boolean/i);
+
+    const obj = Uint8Array.from(encodeSimple({ flags: [true, false] }));
+    decodeSimple(obj);
+    decodeSimple(obj);
+    const badObj = obj.slice();
+    badObj[badObj.byteLength - 1] = 2;
+    expect(() => decodeSimple(badObj)).toThrowError(/boolean/i);
+  });
+});
+
+describe('DecodeLimits validation', () => {
+  it('rejects invalid values for every limit field before parsing', () => {
+    const single = encode({ a: 1 });
+    const many = encodeMany([{ a: 1 }]);
+    const badLimits: Array<Partial<import('../src/reader.js').DecodeLimits>> = [
+      { maxBytes: Number.NaN },
+      { maxDepth: -1 },
+      { maxCollectionLength: Number.POSITIVE_INFINITY },
+      { maxStringBytes: 1.5 },
+      { maxFields: Number.NaN },
+    ];
+    for (const limits of badLimits) {
+      expect(() => decode(single, { limits })).toThrowError(/Invalid .* limit/);
+      expect(() => decodeMany(many, { limits })).toThrowError(/Invalid .* limit/);
+    }
+  });
+});
+
+describe('wide and deep nesting', () => {
+  it('accepts 4096 fields including nested objects and rejects wider objects', () => {
+    const wide: Record<string, number> = {};
+    for (let i = 0; i < 4096; i++) wide[`k${i}`] = i;
+    const decoded = decodeSimple(encodeSimple(wide));
+    expect(Object.keys(decoded).length).toBe(4096);
+    const nested = decodeSimple(encodeSimple({ inner: wide })) as { inner: Record<string, number> };
+    expect(Object.keys(nested.inner).length).toBe(4096);
+    const tooWide = { ...wide, extra: 1 };
+    expect(() => encodeSimple(tooWide)).toThrowError(/maxFields/);
+  });
+
+  it('round-trips alternating object/array nesting within the cap and rejects beyond it', () => {
+    const buildAlternating = (levels: number): unknown => {
+      let value: unknown = 1;
+      for (let i = levels - 1; i >= 0; i--) value = i % 2 === 0 ? { v: value } : [value];
+      return value;
+    };
+    const decoded = decodeSimple(encodeSimple({ root: buildAlternating(300) })) as { root: unknown };
+    let node: unknown = decoded.root;
+    for (let i = 0; i < 300; i++) node = Array.isArray(node) ? node[0] : (node as { v: unknown }).v;
+    expect(node).toBe(1);
+    expect(() => encodeSimple({ root: buildAlternating(600) })).toThrowError(/Maximum encode depth exceeded/);
   });
 });

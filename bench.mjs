@@ -1,8 +1,7 @@
 import { performance } from 'node:perf_hooks';
-import { encode, decode, encodeMany, decodeMany, defineSchema } from './dist/index.js';
+import { encode, decode, encodeMany, decodeMany } from './dist/index.js';
 
 const encoder = new TextEncoder();
-const schema = defineSchema(['id', 'name', 'active', 'score', 'tags', 'meta'], 1);
 
 const small = {
   id: 123456,
@@ -27,13 +26,13 @@ const jsonSmall = JSON.stringify(small);
 const jsonUsers = JSON.stringify(users);
 const jsonSmallBytes = encoder.encode(jsonSmall).byteLength;
 const jsonUsersBytes = encoder.encode(jsonUsers).byteLength;
-const binarySmall = encode(small, { schema });
-const binaryTuples = encodeMany(users, { schema, mode: 'tuples' });
-const binaryColumns = encodeMany(users, { schema, mode: 'columns' });
+const binarySmall = encode(small);
+const binaryTuples = encodeMany(users, { mode: 'tuples' });
+const binaryColumns = encodeMany(users, { mode: 'columns' });
 
 // Warm up the JIT and verify semantic round trips before timing.
 for (let i = 0; i < 2_000; i++) {
-  decode(encode(small, { schema }));
+  decode(encode(small));
 }
 if (JSON.stringify(decode(binarySmall)) !== jsonSmall) throw new Error('Single-object round trip mismatch');
 for (const { label, bytes } of [{ label: 'tuples', bytes: binaryTuples }, { label: 'columns', bytes: binaryColumns }]) {
@@ -72,18 +71,18 @@ const tests = [
   measure('single / JSON.stringify', () => JSON.stringify(small)),
   measure('single / JSON.parse', () => JSON.parse(jsonSmall)),
   measure('single / JSON stringify + parse', () => JSON.parse(JSON.stringify(small))), // NOSONAR benchmarked operation
-  measure('single / binary encode', () => encode(small, { schema })),
+  measure('single / binary encode', () => encode(small)),
   measure('single / binary decode', () => decode(binarySmall)),
-  measure('single / binary encode + decode', () => decode(encode(small, { schema }))),
+  measure('single / binary encode + decode', () => decode(encode(small))),
   measure('collection / JSON.stringify', () => JSON.stringify(users), users.length),
   measure('collection / JSON.parse', () => JSON.parse(jsonUsers), users.length),
   measure('collection / JSON stringify + parse', () => JSON.parse(JSON.stringify(users)), users.length), // NOSONAR benchmarked operation
-  measure('collection / binary tuples encode', () => encodeMany(users, { schema, mode: 'tuples' }), users.length),
+  measure('collection / binary tuples encode', () => encodeMany(users, { mode: 'tuples' }), users.length),
   measure('collection / binary tuples decode', () => decodeMany(binaryTuples), users.length),
-  measure('collection / binary tuples round trip', () => decodeMany(encodeMany(users, { schema, mode: 'tuples' })), users.length),
-  measure('collection / binary columns encode', () => encodeMany(users, { schema, mode: 'columns' }), users.length),
+  measure('collection / binary tuples round trip', () => decodeMany(encodeMany(users, { mode: 'tuples' })), users.length),
+  measure('collection / binary columns encode', () => encodeMany(users, { mode: 'columns' }), users.length),
   measure('collection / binary columns decode', () => decodeMany(binaryColumns), users.length),
-  measure('collection / binary columns round trip', () => decodeMany(encodeMany(users, { schema, mode: 'columns' })), users.length),
+  measure('collection / binary columns round trip', () => decodeMany(encodeMany(users, { mode: 'columns' })), users.length),
 ];
 
 const fmt = (n) => n.toLocaleString('en-US', { maximumFractionDigits: 0 });
