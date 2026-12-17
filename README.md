@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="LOGO.png" alt="Jargon. Self-Describing Binary Format" width="380">
+  <img src="https://raw.githubusercontent.com/epikodelabs/jargon/main/LOGO.png" alt="Jargon. Self-Describing Binary Format" width="380">
 </p>
 
 <p align="center">
