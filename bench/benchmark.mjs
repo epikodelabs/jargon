@@ -4,7 +4,7 @@
 // Every workload uses JSON-representable data and is verified to round-trip
 // through both the codec and JSON before any timing starts.
 
-import { encode, decode, encodeMany, decodeMany } from '../dist/index.js';
+import { encode, decode, encodeMany, decodeMany } from '../dist/jargon/index.js';
 
 // ---------------------------------------------------------------------------
 // Deterministic data generation
@@ -250,9 +250,9 @@ function makeCodecOps(workload, variant) {
 // Timing harness
 // ---------------------------------------------------------------------------
 
-const WARMUP_MS = 100;
-const SAMPLE_MS = 70;
-const SAMPLES = 5;
+const WARMUP_MS = Number(process.env.BENCH_WARMUP_MS ?? 100);
+const SAMPLE_MS = Number(process.env.BENCH_SAMPLE_MS ?? 70);
+const SAMPLES = Number(process.env.BENCH_SAMPLES ?? 5);
 let sink = 0;
 
 // Returns median operations per second. fn() must return a number that is
@@ -313,7 +313,7 @@ function printWorkload(name, description, rows) {
   for (const line of table) console.log(formatLine(line));
 }
 
-console.log('Binary Object Codec vs JSON');
+console.log('Jargon vs JSON');
 console.log(`Node ${process.version} on ${process.platform} ${process.arch}`);
 console.log(`Median of ${SAMPLES} samples (~${SAMPLE_MS} ms each) after ${WARMUP_MS} ms warm-up.`);
 console.log('Speed vs JSON: > 1.00x is faster than JSON. Size vs JSON: < 1.00x is smaller than JSON.');

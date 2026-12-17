@@ -219,21 +219,30 @@ src/codec.ts    field-header codec, generated encoders/decoders, caches
 src/reader.ts   general-purpose Reader primitives and DecodeLimits
 src/writer.ts   general-purpose Writer primitives
 src/errors.ts   BinaryCodecError
+dist/jargon/    self-contained publishable package (single index.js + index.d.ts, package.json, README, LICENSE)
+scripts/        build and dist finalization scripts
 test/           API, codec, I/O, regression, and stress suites
-bench/          benchmark harnesses; bench.mjs is the quick binary-vs-JSON run
+bench.mjs       quick binary-vs-JSON benchmark (`npm run bench`)
+bench/          additional benchmark harnesses (benchmark.mjs, io.mjs, run.mjs)
 tools/          seeded fuzz/property harness and cold-layout benchmark
-server.mjs      local demo server and browser UI
-
 ```
 
 ## Development, tests, and benchmarks
 
 ```sh
-npm run dev            # build and start the demo server ([http://0.0.0.0:3000](http://0.0.0.0:3000))
-npm run build          # compile TypeScript to dist/
+npm run build          # compile TypeScript and finalize dist/jargon/
 npm test               # correctness suites (API, I/O, codec, regression)
 npm run test:stress    # informational stress benchmarks; not part of npm test
+npm run pack:check     # preview the publishable dist/jargon package
+```
 
+```sh
+npm run bench          # binary vs JSON throughput and size
+npm run bench:quick    # shorter benchmark run
+npm run bench:io       # Writer / Reader microbenchmarks
+npm run bench:simple   # same stress benchmark as test:stress
+node tools/fuzz-codec.mjs --quick   # seeded fuzz/property harness (after build)
+node tools/bench-cold-layout.mjs    # cold-layout/zero-field benchmark (after build)
 ```
 
 ```sh

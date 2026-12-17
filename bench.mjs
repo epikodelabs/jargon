@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { encode, decode, encodeMany, decodeMany } from './dist/index.js';
+import { encode, decode, encodeMany, decodeMany } from './dist/jargon/index.js';
 
 const encoder = new TextEncoder();
 
@@ -88,7 +88,7 @@ const tests = [
 const fmt = (n) => n.toLocaleString('en-US', { maximumFractionDigits: 0 });
 const ratio = (a, b) => `${(a / b).toFixed(2)}x`;
 
-console.log('\nBinary Object Codec vs JSON');
+console.log("\nJargon vs JSON");
 console.log(`Node ${process.version} | ${process.platform} ${process.arch}`);
 console.log(`Rows: ${users.length} | ${ROUNDS} rounds | ${ITERATIONS_PER_ROUND * ROUNDS} measured iterations per benchmark (${ITERATIONS_PER_ROUND} per round)`);
 console.log('\nEncoded size');

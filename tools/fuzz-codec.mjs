@@ -6,7 +6,7 @@
 //   D. Churn byte-identity — repeated sightings of a layout stay byte-identical across cache churn
 //   E. Parser confusion    — __proto__/constructor/empty keys, zero-field objects, empty collections
 // Usage: node fuzz-codec.mjs [seed] [--quick]
-import { encodeSimple, decodeSimple, encodeSimpleMany, decodeSimpleMany } from '../dist/index.js';
+import { encodeSimple, decodeSimple, encodeSimpleMany, decodeSimpleMany } from '../dist/jargon/index.js';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 
