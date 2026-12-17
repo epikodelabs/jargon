@@ -266,6 +266,26 @@ describe('simple schema-header encoder', () => {
     }
   });
 
+  it('rejects objects exceeding the documented field limit before emitting an invalid frame', () => {
+    const tooWide: Record<string, unknown> = {};
+    for (let i = 0; i < 4097; i++) tooWide[`f${i}`] = i;
+    expect(() => encodeSimple(tooWide)).toThrowError(/Too many fields/);
+    expect(() => encodeSimpleMany([tooWide])).toThrowError(/Too many fields/);
+  });
+
+  it('ignores enumerable properties added to Object.prototype', () => {
+    Object.defineProperty(Object.prototype, '__codecPollution', { value: 9, enumerable: true, configurable: true, writable: true });
+    try {
+      const input = { id: 1 };
+      const decoded = decodeSimple(encodeSimple(input));
+      expect(Object.keys(decoded)).toEqual(['id']);
+      expect(decoded.id).toBe(1);
+      expect(Object.hasOwn(decoded, '__codecPollution')).toBe(false);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).__codecPollution;
+    }
+  });
+
   it('handles objects wider than the initial scratch capacity', () => {
     const wide: Record<string, unknown> = {};
     for (let i = 0; i < 700; i++) {
