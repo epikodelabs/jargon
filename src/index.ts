@@ -185,11 +185,12 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
   if (pos !== len) throw new BinaryCodecError('Unexpected trailing bytes');
 }
 
-function assertSchemaMatches(decoded: Record<string, unknown>, schema?: ObjectSchema<object>): void {
+function assertSchemaMatches(value: Record<string, unknown>, schema?: ObjectSchema<object>): void {
   if (schema === undefined) return;
   const fields = schema.fields;
   let i = 0;
-  for (const key in decoded) {
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
     if (i >= fields.length || key !== fields[i]) {
       throw new BinaryCodecError('Frame schema does not match supplied schema');
     }
@@ -200,6 +201,26 @@ function assertSchemaMatches(decoded: Record<string, unknown>, schema?: ObjectSc
   }
 }
 
+function isHeterogeneousManyFrame(u8: Uint8Array): boolean {
+  return u8.byteLength >= 2 && u8[0] === 0 && u8[1] === 0xfe && (u8.byteLength < 3 || u8[2] !== 1);
+}
+
+function assertManySchemaMatches(
+  rows: readonly Record<string, unknown>[],
+  frame: Uint8Array,
+  schema?: ObjectSchema<object>,
+): void {
+  if (schema === undefined || rows.length === 0) return;
+  // Homogeneous frames share one header across all rows, so checking row 0 covers all rows in O(1).
+  if (!isHeterogeneousManyFrame(frame)) {
+    assertSchemaMatches(rows[0]!, schema);
+    return;
+  }
+  for (let i = 0; i < rows.length; i++) {
+    assertSchemaMatches(rows[i]!, schema);
+  }
+}
+
 function asRecord(value: object): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
@@ -207,7 +228,9 @@ function asRecord(value: object): Record<string, unknown> {
 /** Encodes a single object into a caller-owned Writer and returns a zero-copy view. */
 export function encodeTo<T extends object>(value: T, writer: Writer, options?: EncodeOptions<T>): Uint8Array {
   validateEncodeOptions(options);
-  writer.bytes(encodeSimple(asRecord(value)));
+  const record = asRecord(value);
+  assertSchemaMatches(record, options?.schema as ObjectSchema<object> | undefined);
+  writer.bytes(encodeSimple(record));
   return writer.writtenBytes();
 }
 
@@ -224,7 +247,11 @@ function copyToSlab(view: Uint8Array): Uint8Array {
     slabPos = 0;
   }
   const start = slabPos;
-  slab.set(view, start);
+  if (len <= 64) {
+    for (let i = 0; i < len; i++) slab[start + i] = view[i]!;
+  } else {
+    slab.set(view, start);
+  }
   slabPos = (start + len + 7) & ~7;
   return slab.subarray(start, start + len);
 }
@@ -232,7 +259,9 @@ function copyToSlab(view: Uint8Array): Uint8Array {
 /** Encodes a single object with the simple schema-header format into an independent Uint8Array view. */
 export function encode<T extends object>(value: T, options?: EncodeOptions<T>): Uint8Array {
   validateEncodeOptions(options);
-  return copyToSlab(encodeSimple(asRecord(value)));
+  const record = asRecord(value);
+  assertSchemaMatches(record, options?.schema as ObjectSchema<object> | undefined);
+  return copyToSlab(encodeSimple(record));
 }
 
 /** Decodes a single object from the simple schema-header format. */
@@ -253,14 +282,20 @@ export function encodeManyTo<T extends object>(
   options?: EncodeManyOptions<T>,
 ): Uint8Array {
   validateManyOptions(options);
-  writer.bytes(encodeSimpleMany(values as readonly Record<string, unknown>[]));
+  const rows = values as readonly Record<string, unknown>[];
+  const encoded = encodeSimpleMany(rows);
+  assertManySchemaMatches(rows, encoded, options?.schema as ObjectSchema<object> | undefined);
+  writer.bytes(encoded);
   return writer.writtenBytes();
 }
 
 /** Encodes a collection with the simple schema-header format into an exact-sized ArrayBuffer. */
 export function encodeMany<T extends object>(values: readonly T[], options?: EncodeManyOptions<T>): ArrayBuffer {
   validateManyOptions(options);
-  const copy = encodeSimpleMany(values as readonly Record<string, unknown>[]).slice();
+  const rows = values as readonly Record<string, unknown>[];
+  const encoded = encodeSimpleMany(rows);
+  assertManySchemaMatches(rows, encoded, options?.schema as ObjectSchema<object> | undefined);
+  const copy = encoded.slice();
   return copy.buffer as ArrayBuffer;
 }
 
@@ -270,14 +305,9 @@ export function decodeMany<T extends object = Record<string, unknown>>(
   options: { limits?: Partial<DecodeLimits>; schema?: ObjectSchema<T> } = {},
 ): T[] {
   if (options.limits !== undefined) applyDecodeLimits(input, options.limits, true);
-  const rows = decodeSimpleMany(input);
-  if (options.schema !== undefined) {
-    // Recursive (heterogeneous) frames carry an independent header per row, so
-    // validating only rows[0] would let later rows violate the supplied schema.
-    for (let i = 0; i < rows.length; i++) {
-      assertSchemaMatches(rows[i]!, options.schema as ObjectSchema<object> | undefined);
-    }
-  }
+  const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const rows = decodeSimpleMany(u8);
+  assertManySchemaMatches(rows, u8, options.schema as ObjectSchema<object> | undefined);
   return rows as T[];
 }
 
