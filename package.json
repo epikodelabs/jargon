@@ -1,6 +1,6 @@
 {
-  "name": "@epikodelabs/binary-object-codec",
-  "version": "0.1.0",
+  "name": "@epikodelabs/jargon",
+  "version": "1.0.1",
   "private": false,
   "type": "module",
   "sideEffects": false,

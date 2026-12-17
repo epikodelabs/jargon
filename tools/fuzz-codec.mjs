@@ -63,7 +63,17 @@ function randNumber() {
   if (r < 0.78) return 2 ** 53 - ri(1000);
   return rnd() * 100;
 }
-const randLeaf = () => { const r = rnd(); return r < 0.5 ? randNumber() : r < 0.9 ? randString() : ri(2) === 0; };
+const randLeaf = () => {
+  const r = rnd();
+  if (r < 0.05) return null;
+  if (r < 0.08) return undefined;
+  if (r < 0.12) {
+    const base = BigInt(ri(1000000)) - 500000n;
+    return rnd() < 0.5 ? base : base * 100000000000000000000n;
+  }
+  if (r < 0.15) return rnd() < 0.5 ? Symbol.for('f' + ri(20)) : Symbol.iterator;
+  return r < 0.55 ? randNumber() : r < 0.92 ? randString() : ri(2) === 0;
+};
 function randObjArray(depth) {
   const len = ri(12);
   const shared = chance(0.6) ? Array.from({ length: ri(6) + 1 }, randKey) : null;
@@ -219,7 +229,7 @@ for (let i = 0; i < N_C; i++) {
     for (let r = 0; r < 6; r++) {
       const frame = encodeSimple(obj);
       const back = decodeSimple(frame);
-      assert.ok(typeof back.id === 'number' && typeof back.other !== 'undefined', 'unrelated fields corrupted');
+      assert.ok(typeof back.id === 'number' && Object.hasOwn(back, 'other'), 'unrelated fields corrupted');
       if (mode !== 0) assert.ok(typeof back.wobble === 'number' && typeof back.boom === 'number', 'drifted field lost its type');
     }
   } catch (e) {
@@ -254,7 +264,7 @@ for (let i = 0; i < N_C; i++) {
       assert.ok(typeof back[r].fixed === 'number', 'unrelated field corrupted');
       const a = back[r][keyA];
       assert.ok(typeof a === 'number' || typeof a === 'string', `drifted field became ${typeof a}`);
-      if (mode !== 0) assert.ok(typeof back[r][keyB] !== 'undefined', 'sibling field lost');
+      if (mode !== 0) assert.ok(Object.hasOwn(back[r], keyB), 'sibling field lost');
     }
   } catch (e) {
     if (!(e instanceof Error)) fail('C2', i, `non-Error thrown: ${String(e)}`);
@@ -312,6 +322,16 @@ console.error('Property E: parser confusion');
   cases.push(['empty key', { '': 1, a: 2 }]);
   cases.push(['numeric-ish keys', { 0: 'zero', 10: 'ten', 2: 'two' }]);
   cases.push(['zero fields', {}]);
+  cases.push(['null/undefined fields', { a: null, b: undefined }]);
+  cases.push(['bigint fields', { a: 0n, b: -123456789012345678901234567890n }]);
+  cases.push(['symbol fields', { a: Symbol.for('x'), b: Symbol.iterator }]);
+  cases.push(['date/map/set/typed array', {
+    d: new Date(123456789),
+    m: new Map([['a', 1n], [2, 'b']]),
+    s: new Set([1, 'x', null]),
+    t: new Uint16Array([1, 2, 3]),
+    f: new Float64Array([1.5, -0]),
+  }]);
   cases.push(['deep nesting', (() => { let o = { leaf: 1 }; for (let i = 0; i < 40; i++) o = { n: o }; return o; })()]);
   cases.forEach(([name, src], i) => {
     try {
@@ -331,10 +351,6 @@ console.error('Property E: parser confusion');
 }
 // fixed negative domain tests
 const negatives = [
-  ['null value', () => encodeSimple({ a: null })],
-  ['undefined value', () => encodeSimple({ a: undefined })],
-  ['bigint value', () => encodeSimple({ a: 1n })],
-  ['symbol value', () => encodeSimple({ a: Symbol('x') })],
   ['function value', () => encodeSimple({ a: () => 1 })],
   ['NUL key', () => encodeSimple({ 'bad\0name': 1 })],
   ['oversized string', () => encodeSimple({ a: 'x'.repeat(65536) })],
@@ -348,6 +364,6 @@ negatives.forEach(([name, fn], i) => {
 });
 
 console.error(failures === 0
-  ? `OK — all properties passed (seed=${SEED}, A=${N_A} B=${N_B}+200 C=${N_C} D=${N_D} E=9 neg=10)`
+  ? `OK — all properties passed (seed=${SEED}, A=${N_A} B=${N_B}+200 C=${N_C} D=${N_D} E=13 neg=${negatives.length})`
   : `FAILED with ${failures} case(s) (seed=${SEED})`);
 process.exit(failures === 0 ? 0 : 1);

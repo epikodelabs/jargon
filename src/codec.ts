@@ -8,6 +8,68 @@ const T_F64 = 3;
 const T_STR = 4;
 const T_OBJECT = 5;
 const T_ARRAY = 6;
+const T_NULL = 7;
+const T_UNDEFINED = 8;
+const T_BIGINT = 9;
+const T_SYMBOL = 10;
+const T_DATE = 11;
+const T_MAP = 12;
+const T_SET = 13;
+const T_TYPED_ARRAY = 14;
+const MAX_TYPE_TAG = T_TYPED_ARRAY;
+const MAX_BIGINT_BYTES = 0xffff;
+
+const TYPED_ARRAY_WIDTHS = [1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8] as const;
+
+function typedArraySubtype(value: unknown): number {
+  if (value instanceof Int8Array) return 0;
+  if (value instanceof Uint8Array) return 1;
+  if (value instanceof Uint8ClampedArray) return 2;
+  if (value instanceof Int16Array) return 3;
+  if (value instanceof Uint16Array) return 4;
+  if (value instanceof Int32Array) return 5;
+  if (value instanceof Uint32Array) return 6;
+  if (value instanceof Float32Array) return 7;
+  if (value instanceof Float64Array) return 8;
+  if (value instanceof BigInt64Array) return 9;
+  if (value instanceof BigUint64Array) return 10;
+  return -1;
+}
+
+function isTypedArrayValue(value: unknown): value is ArrayBufferView {
+  return typedArraySubtype(value) >= 0;
+}
+
+function isCompositeType(type: number): boolean {
+  return type === T_OBJECT || type === T_ARRAY || type === T_MAP || type === T_SET;
+}
+
+function isSpecialObject(value: unknown): boolean {
+  return value instanceof Date || value instanceof Map || value instanceof Set || isTypedArrayValue(value);
+}
+
+const TYPED_ARRAY_CTORS: readonly (new (buffer: ArrayBuffer) => ArrayBufferView)[] = [
+  Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
+  Float32Array, Float64Array, BigInt64Array, BigUint64Array,
+];
+
+const WELL_KNOWN_SYMBOL_NAMES = [
+  'asyncIterator', 'hasInstance', 'isConcatSpreadable', 'iterator', 'match', 'matchAll',
+  'replace', 'search', 'species', 'split', 'toPrimitive', 'toStringTag', 'unscopables',
+  'dispose', 'asyncDispose',
+] as const;
+const WELL_KNOWN_SYMBOLS: symbol[] = [];
+const WELL_KNOWN_SYMBOL_IDS = new Map<symbol, number>();
+{
+  const symCtor = Symbol as unknown as Record<string, unknown>;
+  for (const name of WELL_KNOWN_SYMBOL_NAMES) {
+    const sym = symCtor[name];
+    if (typeof sym === 'symbol') {
+      WELL_KNOWN_SYMBOL_IDS.set(sym, WELL_KNOWN_SYMBOLS.length);
+      WELL_KNOWN_SYMBOLS.push(sym);
+    }
+  }
+}
 
 const MAX_STRING_BYTES = 0xffff;
 const MAX_CACHED_SHAPES = 256;
@@ -306,7 +368,16 @@ function throwInvalidBool(): never {
   throw new Error('Invalid boolean value');
 }
 
+function throwInvalidBigInt(): never {
+  throw new Error('Invalid BigInt value');
+}
+
+function throwInvalidSymbol(): never {
+  throw new Error('Invalid symbol value');
+}
+
 function valueType(value: unknown): number {
+  if (value === null) return T_NULL;
   const type = typeof value;
   if (type === 'number') {
     const n = value as number;
@@ -314,7 +385,17 @@ function valueType(value: unknown): number {
   }
   if (type === 'string') return T_STR;
   if (type === 'boolean') return T_BOOL;
-  if (value !== null && type === 'object') return Array.isArray(value) ? T_ARRAY : T_OBJECT;
+  if (type === 'undefined') return T_UNDEFINED;
+  if (type === 'bigint') return T_BIGINT;
+  if (type === 'symbol') return T_SYMBOL;
+  if (type === 'object') {
+    if (Array.isArray(value)) return T_ARRAY;
+    if (value instanceof Date) return T_DATE;
+    if (value instanceof Map) return T_MAP;
+    if (value instanceof Set) return T_SET;
+    if (isTypedArrayValue(value)) return T_TYPED_ARRAY;
+    return T_OBJECT;
+  }
   throw new TypeError(`Unsupported value type: ${type}`);
 }
 
@@ -501,9 +582,8 @@ function buildShape(keys: readonly string[], types: readonly number[], prebuiltH
   let composite = false;
   if (prebuiltHeader !== undefined) {
     for (const t of types) {
-      if (t === T_OBJECT || t === T_ARRAY) { composite = true; break; }
-    }
-    return {
+      if (isCompositeType(t)) { composite = true; break; }
+    }    return {
       keys: [...keys],
       types: [...types],
       header: prebuiltHeader,
@@ -523,7 +603,7 @@ function buildShape(keys: readonly string[], types: readonly number[], prebuiltH
     if (key.includes('\0')) throw new TypeError('Field names must not contain NUL');
     worst += 2 + key.length * 3;
     const t = types[i]!;
-    if (t === T_OBJECT || t === T_ARRAY) composite = true;
+    if (isCompositeType(t)) composite = true;
   }
   if (worst > headerScratch.byteLength) {
     headerScratch = new Uint8Array(Math.max(worst, headerScratch.byteLength * 2));
@@ -663,7 +743,19 @@ function minSizeForType(type: number): number {
   if (type === T_I32) return 4;
   if (type === T_F64) return 8;
   if (type === T_ARRAY) return 5;
+  if (type === T_BIGINT || type === T_SYMBOL) return 3;
+  if (type === T_DATE) return 8;
+  if (type === T_MAP || type === T_SET) return 4;
+  if (type === T_TYPED_ARRAY) return 5;
+  if (type === T_NULL || type === T_UNDEFINED) return 0;
   return 2;
+}
+
+function rowHasPayload(types: readonly number[]): boolean {
+  for (const type of types) {
+    if (type !== T_NULL && type !== T_UNDEFINED) return true;
+  }
+  return false;
 }
 
 function buildFieldCode(keys: readonly string[], types: readonly number[], validate: boolean): FieldCode { // NOSONAR: code generator inherently branches per type
@@ -707,6 +799,45 @@ function buildFieldCode(keys: readonly string[], types: readonly number[], valid
       fields[i] = validate
         ? `  v = ${prop};\n  if (typeof v !== "number") return false;\n${ensureAfter(8)}  dv.setFloat64(p, v, true); p += 8;`
         : `${ensureAfter(8)}  dv.setFloat64(p, ${prop}, true); p += 8;`;
+    } else if (type === T_NULL) {
+      fields[i] = validate ? `  v = ${prop};\n  if (v !== null) return false;` : '';
+    } else if (type === T_UNDEFINED) {
+      fields[i] = validate ? `  v = ${prop};\n  if (v !== undefined) return false;` : '';
+    } else if (type === T_BIGINT) {
+      fixedBytes += 3;
+      const tail = seenComposite ? 0 : tailMinBytes[i]!;
+      fields[i] = validate
+        ? `  v = ${prop};\n  if (typeof v !== "bigint") return false;\n  state.pos = p;\n  writeBigInt(v, ${tail});\n  buf = state.buf; dv = state.dv; p = state.pos;`
+        : `  state.pos = p;\n  writeBigInt(${prop}, ${tail});\n  buf = state.buf; dv = state.dv; p = state.pos;`;
+    } else if (type === T_SYMBOL) {
+      fixedBytes += 3;
+      const tail = seenComposite ? 0 : tailMinBytes[i]!;
+      fields[i] = validate
+        ? `  v = ${prop};\n  if (typeof v !== "symbol") return false;\n  state.pos = p;\n  writeSymbol(v, ${tail});\n  buf = state.buf; dv = state.dv; p = state.pos;`
+        : `  state.pos = p;\n  writeSymbol(${prop}, ${tail});\n  buf = state.buf; dv = state.dv; p = state.pos;`;
+    } else if (type === T_DATE) {
+      fixedBytes += 8;
+      fields[i] = validate
+        ? `  v = ${prop};\n  if (!(v instanceof Date)) return false;\n${ensureAfter(8)}  dv.setFloat64(p, Date.prototype.getTime.call(v), true); p += 8;`
+        : `${ensureAfter(8)}  dv.setFloat64(p, Date.prototype.getTime.call(${prop}), true); p += 8;`;
+    } else if (type === T_MAP) {
+      fixedBytes += 4;
+      seenComposite = true;
+      fields[i] = validate
+        ? `  v = ${prop};\n  if (!(v instanceof Map)) return false;\n  state.pos = p;\n  writeMap(v);\n  buf = state.buf; dv = state.dv; p = state.pos;`
+        : `  state.pos = p;\n  writeMap(${prop});\n  buf = state.buf; dv = state.dv; p = state.pos;`;
+    } else if (type === T_SET) {
+      fixedBytes += 4;
+      seenComposite = true;
+      fields[i] = validate
+        ? `  v = ${prop};\n  if (!(v instanceof Set)) return false;\n  state.pos = p;\n  writeSet(v);\n  buf = state.buf; dv = state.dv; p = state.pos;`
+        : `  state.pos = p;\n  writeSet(${prop});\n  buf = state.buf; dv = state.dv; p = state.pos;`;
+    } else if (type === T_TYPED_ARRAY) {
+      fixedBytes += 5;
+      const tail = seenComposite ? 0 : tailMinBytes[i]!;
+      fields[i] = validate
+        ? `  v = ${prop};\n  if (!isTypedArray(v)) return false;\n  state.pos = p;\n  writeTypedArray(v, ${tail});\n  buf = state.buf; dv = state.dv; p = state.pos;`
+        : `  state.pos = p;\n  writeTypedArray(${prop}, ${tail});\n  buf = state.buf; dv = state.dv; p = state.pos;`;
     } else if (type === T_OBJECT) {
       fixedBytes += 1;
       seenComposite = true;
@@ -787,10 +918,12 @@ ${depthExit}  return true;
 };`;
   try {
     return new Function(
-      'state', 'grow', 'writeStr', 'writeStrNative', 'writeStrUtf8', 'header', 'keys',
+      'state', 'grow', 'writeStr', 'writeStrNative', 'writeStrUtf8', 'writeBigInt', 'writeSymbol',
+      'writeMap', 'writeSet', 'writeTypedArray', 'isTypedArray', 'header', 'keys',
       'writeObjectFast', 'writeArray', 'getProto', 'objProto', 'getLastNestedEnc', 'throwMaxEncodeDepth', source,
     )( // NOSONAR: field names are escaped
-      state, grow, writeStr, writeStrNative, writeStrUtf8, header, keys,
+      state, grow, writeStr, writeStrNative, writeStrUtf8, writeBigInt, writeSymbol,
+      writeMap, writeSet, writeTypedArray, isTypedArrayValue, header, keys,
       writeObjectFast, writeArray, Object.getPrototypeOf, OBJ_PROTO, getLastNestedEnc, throwMaxEncodeDepth,
     ) as GeneratedEncoder;
   } catch {
@@ -818,10 +951,12 @@ ${fields}
 };`;
   try {
     return new Function(
-      'state', 'grow', 'writeStr', 'writeStrNative', 'writeStrUtf8', 'header', 'keys',
+      'state', 'grow', 'writeStr', 'writeStrNative', 'writeStrUtf8', 'writeBigInt', 'writeSymbol',
+      'writeMap', 'writeSet', 'writeTypedArray', 'isTypedArray', 'header', 'keys',
       'writeObjectFast', 'writeArray', 'getProto', 'objProto', 'getLastNestedEnc', source,
     )( // NOSONAR: field names are escaped
-      state, grow, writeStr, writeStrNative, writeStrUtf8, shape.header, keys,
+      state, grow, writeStr, writeStrNative, writeStrUtf8, writeBigInt, writeSymbol,
+      writeMap, writeSet, writeTypedArray, isTypedArrayValue, shape.header, keys,
       writeObjectFast, writeArray, Object.getPrototypeOf, OBJ_PROTO, getLastNestedEnc,
     ) as GeneratedEncoder;
   } catch {
@@ -866,10 +1001,12 @@ ${fields}
 };`;
   try {
     return new Function(
-      'state', 'grow', 'writeStr', 'writeStrNative', 'writeStrUtf8', 'header', 'keys',
+      'state', 'grow', 'writeStr', 'writeStrNative', 'writeStrUtf8', 'writeBigInt', 'writeSymbol',
+      'writeMap', 'writeSet', 'writeTypedArray', 'isTypedArray', 'header', 'keys',
       'writeObjectFast', 'writeArray', 'getProto', 'objProto', 'getLastNestedEnc', source,
     )( // NOSONAR: field names are escaped
-      state, grow, writeStr, writeStrNative, writeStrUtf8, header, keys,
+      state, grow, writeStr, writeStrNative, writeStrUtf8, writeBigInt, writeSymbol,
+      writeMap, writeSet, writeTypedArray, isTypedArrayValue, header, keys,
       writeObjectFast, writeArray, Object.getPrototypeOf, OBJ_PROTO, getLastNestedEnc,
     ) as GeneratedManyEncoder;
   } catch {
@@ -891,6 +1028,148 @@ function writeRaw(bytes: Uint8Array): void {
 
 function writeStringValue(s: string): void {
   state.pos = writeStr(s, state.pos, 0);
+}
+
+function hexNibble(code: number): number {
+  return code <= 57 ? code - 48 : code - 87;
+}
+
+function writeBigInt(value: bigint, tail = 0): void {
+  const negative = value < 0n;
+  const magnitude = negative ? -value : value;
+  if (magnitude === 0n) {
+    ensure(3 + tail);
+    const p = state.pos;
+    const buf = state.buf;
+    buf[p] = 0;
+    buf[p + 1] = 0;
+    buf[p + 2] = 0;
+    state.pos = p + 3;
+    return;
+  }
+  const hex = magnitude.toString(16);
+  const hexLen = hex.length;
+  const byteLength = (hexLen + 1) >> 1;
+  if (byteLength > MAX_BIGINT_BYTES) throw new RangeError('BigInt exceeds uint16 byte length');
+  ensure(3 + byteLength + tail);
+  const buf = state.buf;
+  let p = state.pos;
+  buf[p++] = negative ? 1 : 0;
+  buf[p++] = byteLength & 0xff;
+  buf[p++] = byteLength >>> 8;
+  let i = 0;
+  if ((hexLen & 1) !== 0) {
+    buf[p++] = hexNibble(hex.charCodeAt(0));
+    i = 1;
+  }
+  for (; i < hexLen; i += 2) {
+    buf[p++] = (hexNibble(hex.charCodeAt(i)) << 4) | hexNibble(hex.charCodeAt(i + 1));
+  }
+  state.pos = p;
+}
+
+function writeSymbol(value: symbol, tail = 0): void {
+  const p = state.pos;
+  const wellKnown = WELL_KNOWN_SYMBOL_IDS.get(value);
+  if (wellKnown !== undefined) {
+    ensure(4 + tail);
+    const buf = state.buf;
+    buf[p] = 3;
+    buf[p + 1] = 1;
+    buf[p + 2] = 0;
+    buf[p + 3] = wellKnown;
+    state.pos = p + 4;
+    return;
+  }
+  const key = Symbol.keyFor(value);
+  if (key !== undefined) {
+    const end = writeStr(key, p + 1, tail);
+    state.buf[p] = 2;
+    state.pos = end;
+    return;
+  }
+  const description = value.description;
+  if (description === undefined) {
+    ensure(3 + tail);
+    const buf = state.buf;
+    buf[p] = 1;
+    buf[p + 1] = 0;
+    buf[p + 2] = 0;
+    state.pos = p + 3;
+    return;
+  }
+  const end = writeStr(description, p + 1, tail);
+  state.buf[p] = 0;
+  state.pos = end;
+}
+
+function writeDate(value: Date): void {
+  ensure(8);
+  state.dv.setFloat64(state.pos, Date.prototype.getTime.call(value), true);
+  state.pos += 8;
+}
+
+function writeTypedValue(value: unknown): void {
+  const type = valueType(value);
+  ensure(1);
+  state.buf[state.pos++] = type;
+  writeValueRaw(value, type);
+}
+
+function writeMap(value: Map<unknown, unknown>): void {
+  const count = value.size;
+  if (count > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
+  const parentDepth = state.depth;
+  if (parentDepth >= MAX_ENCODE_DEPTH) throw new RangeError('Maximum encode depth exceeded');
+  state.depth = parentDepth + 1;
+  ensure(4);
+  state.dv.setUint32(state.pos, count, true);
+  state.pos += 4;
+  for (const [key, item] of value) {
+    writeTypedValue(key);
+    writeTypedValue(item);
+  }
+  state.depth = parentDepth;
+}
+
+function writeSet(value: Set<unknown>): void {
+  const count = value.size;
+  if (count > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
+  const parentDepth = state.depth;
+  if (parentDepth >= MAX_ENCODE_DEPTH) throw new RangeError('Maximum encode depth exceeded');
+  state.depth = parentDepth + 1;
+  ensure(4);
+  state.dv.setUint32(state.pos, count, true);
+  state.pos += 4;
+  for (const item of value) writeTypedValue(item);
+  state.depth = parentDepth;
+}
+
+function writeTypedArray(value: ArrayBufferView, tail = 0): void {
+  const subtype = typedArraySubtype(value);
+  if (subtype < 0) throw new TypeError('Expected a typed array');
+  const width = TYPED_ARRAY_WIDTHS[subtype]!;
+  const byteLength = value.byteLength;
+  if (byteLength % width !== 0) throw new TypeError('Invalid typed array byte length');
+  if (byteLength / width > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
+  if (byteLength > 0xffffffff) throw new RangeError('Typed array exceeds uint32 byte length');
+  ensure(5 + byteLength + tail);
+  let p = state.pos;
+  const buf = state.buf;
+  buf[p++] = subtype;
+  buf[p++] = byteLength & 0xff;
+  buf[p++] = (byteLength >>> 8) & 0xff;
+  buf[p++] = (byteLength >>> 16) & 0xff;
+  buf[p++] = (byteLength >>> 24) & 0xff;
+  const src = new Uint8Array(value.buffer, value.byteOffset, byteLength);
+  if (IS_LITTLE_ENDIAN || width === 1) {
+    buf.set(src, p);
+  } else {
+    for (let i = 0; i < byteLength; i += width) {
+      for (let j = 0; j < width; j++) buf[p + i + j] = src[i + width - 1 - j]!;
+    }
+  }
+  state.pos = p + byteLength;
 }
 
 function inferObjectFields(value: Record<string, unknown>): { keys: string[]; types: number[] } {
@@ -981,12 +1260,12 @@ let arrShapeA: Shape | null = null;
 let arrShapeB: Shape | null = null;
 
 function tryNestedManyShape(shape: Shape | null, rows: readonly unknown[]): boolean {
-  if (shape === null || protoDirty) return false;
+  if (shape === null || protoDirty || !rowHasPayload(shape.types)) return false;
   const rowFn = shape.encodeRow ??= compileRowEncoder(shape, false);
   if (rowFn === null) return false;
   const len = rows.length;
   const first = rows[0];
-  if (first === null || typeof first !== 'object' || Array.isArray(first)) return false;
+  if (first === null || typeof first !== 'object' || Array.isArray(first) || isSpecialObject(first)) return false;
   const startPos = state.pos;
   const hdr = shape.header;
   const hdrLen = hdr.byteLength;
@@ -1005,7 +1284,7 @@ function tryNestedManyShape(shape: Shape | null, rows: readonly unknown[]): bool
   state.depth = rowDepth;
   for (let i = 0; i < len; i++) {
     const row = rows[i];
-    if (row === null || typeof row !== 'object' || Array.isArray(row) || !rowFn(row as Record<string, unknown>)) {
+    if (row === null || typeof row !== 'object' || Array.isArray(row) || isSpecialObject(row) || !rowFn(row as Record<string, unknown>)) {
       state.depth = rowDepth - 1;
       state.pos = startPos;
       return false;
@@ -1101,7 +1380,7 @@ function writeArrayInner(value: readonly unknown[]): void { // NOSONAR: hot-path
           }
         }
       }
-      if (allPrimitives && compatible) {
+      if (allPrimitives && compatible && commonType <= T_STR) {
         ensure(6);
         state.buf[state.pos++] = 3;
         state.buf[state.pos++] = commonType;
@@ -1116,7 +1395,7 @@ function writeArrayInner(value: readonly unknown[]): void { // NOSONAR: hot-path
         for (let i = 0; i < len; i++) writeValueRaw(value[i], commonType);
         return;
       }
-    } else if (!Array.isArray(first)) {
+    } else if (!Array.isArray(first) && !isSpecialObject(first)) {
       if (tryNestedManyShape(arrShapeA, value)) return;
       if (arrShapeB !== arrShapeA && tryNestedManyShape(arrShapeB, value)) {
         const tmp = arrShapeA;
@@ -1127,7 +1406,7 @@ function writeArrayInner(value: readonly unknown[]): void { // NOSONAR: hot-path
       let allObjects = true;
       for (let i = 1; i < len; i++) {
         const item = value[i];
-        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+        if (item === null || typeof item !== 'object' || Array.isArray(item) || isSpecialObject(item)) {
           allObjects = false;
           break;
         }
@@ -1158,7 +1437,7 @@ function writeArrayInner(value: readonly unknown[]): void { // NOSONAR: hot-path
           }
           if (!homogeneous || j !== kLen) { homogeneous = false; break; }
         }
-      if (homogeneous && kLen > 0) {
+      if (homogeneous && kLen > 0 && rowHasPayload(types)) {
         ensure(1);
         state.buf[state.pos++] = 1;
         const shape = getCachedShape(keys, types);
@@ -1226,12 +1505,20 @@ function writeArray(value: readonly unknown[]): void {
 }
 
 function writeValueRaw(value: unknown, type: number): void {
+  if (type === T_NULL || type === T_UNDEFINED) return;
+  if (type === T_BIGINT) { writeBigInt(value as bigint); return; }
+  if (type === T_SYMBOL) { writeSymbol(value as symbol); return; }
+  if (type === T_DATE) { writeDate(value as Date); return; }
+  if (type === T_MAP) { writeMap(value as Map<unknown, unknown>); return; }
+  if (type === T_SET) { writeSet(value as Set<unknown>); return; }
+  if (type === T_TYPED_ARRAY) { writeTypedArray(value as ArrayBufferView); return; }
   if (type === T_STR) { writeStringValue(value as string); return; }
   if (type === T_I32) { ensure(4); state.dv.setInt32(state.pos, value as number, true); state.pos += 4; return; }
   if (type === T_F64) { ensure(8); state.dv.setFloat64(state.pos, value as number, true); state.pos += 8; return; }
   if (type === T_BOOL) { ensure(1); state.buf[state.pos++] = (value as boolean) ? 1 : 0; return; }
   if (type === T_OBJECT) { writeObject(value as Record<string, unknown>); return; }
-  writeArray(value as unknown[]);
+  if (type === T_ARRAY) { writeArray(value as unknown[]); return; }
+  throw new TypeError(`Unsupported value type tag: ${type}`);
 }
 
 function writeValue(value: unknown, type: number): void {
@@ -1379,6 +1666,9 @@ function encodeSimpleCore(value: Record<string, unknown>): Uint8Array { // NOSON
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError('Expected a plain object');
   }
+  if (isSpecialObject(value)) {
+    throw new TypeError('Date, Map, Set, and typed arrays are only supported as field/element values');
+  }
   refreshProtoDirty();
   state.depth = 0;
   const proto = Object.getPrototypeOf(value);
@@ -1461,7 +1751,11 @@ function encodeSimpleCore(value: Record<string, unknown>): Uint8Array { // NOSON
       type = T_BOOL;
       if (pp >= pcap) { growPayload(pp, pp + 1); pbuf = payloadBuf; pdv = payloadDv; pcap = pbuf.byteLength; }
       pbuf[pp++] = (v as boolean) ? 1 : 0;
-    } else if (v !== null && tv === 'object') {
+    } else if (v === null) {
+      type = T_NULL;
+    } else if (tv === 'undefined') {
+      type = T_UNDEFINED;
+    } else if (tv === 'bigint' || tv === 'symbol' || tv === 'object') {
       return encodeSimpleGeneric(value);
     } else {
       throw new TypeError(`Unsupported value type: ${tv}`);
@@ -1653,10 +1947,11 @@ function encodeSimpleManyCore(values: readonly Record<string, unknown>[]): Uint8
   let hasComposite = false;
   if (layout !== null) {
     for (const t of layout.types) {
-      if (t === T_OBJECT || t === T_ARRAY) { hasComposite = true; break; }
+      if (isCompositeType(t)) { hasComposite = true; break; }
     }
   }
-  if (layout !== null && layout.keys.length > 0 && !hasComposite) {
+  const hasPayload = layout !== null && rowHasPayload(layout.types);
+  if (layout !== null && layout.keys.length > 0 && hasPayload && !hasComposite) {
     const shape = getCachedShape(layout.keys, layout.types);
     manyShapeB = manyShapeA;
     manyShapeA = shape;
@@ -1673,7 +1968,7 @@ function encodeSimpleManyCore(values: readonly Record<string, unknown>[]): Uint8
       state.pos += 4;
       for (const value of values) writeObjectPayload(value!, layout.keys, layout.types);
     }
-  } else if (layout !== null && layout.keys.length > 0) {
+  } else if (layout !== null && layout.keys.length > 0 && hasPayload) {
     const shape = getCachedShape(layout.keys, layout.types);
     compositeShapeB = compositeShapeA;
     compositeShapeA = shape;
@@ -1737,8 +2032,8 @@ function scanHeader(u8: Uint8Array, offset: number): number { // NOSONAR: hot-pa
     if (p >= length) throw new Error('Unterminated header');
     const type = u8[p]!;
     if (type === 0) return composite ? -(p + 1) : p + 1;
-    if (type > T_ARRAY) throw new Error(`Unknown field type: ${type}`);
-    if (type >= T_OBJECT) composite = true;
+    if (type > MAX_TYPE_TAG) throw new Error(`Unknown field type: ${type}`);
+    if (type === T_OBJECT || type === T_ARRAY || type === T_MAP || type === T_SET) composite = true;
     p++;
     while (p < length && u8[p] !== 0) p++;
     if (p >= length) throw new Error('Unterminated field name');
@@ -1864,9 +2159,117 @@ function readU32Cursor(u8: Uint8Array): number {
   return (u8[p]! | (u8[p + 1]! << 8) | (u8[p + 2]! << 16) | (u8[p + 3]! << 24)) >>> 0;
 }
 
+const HEX_CHARS = '0123456789abcdef';
+
+function readBigIntMagnitude(u8: Uint8Array, start: number, len: number, sign: number): bigint {
+  if (len === 0) {
+    if (sign !== 0) throwInvalidBigInt();
+    return 0n;
+  }
+  if (sign > 1 || sign < 0 || u8[start] === 0) throwInvalidBigInt();
+  let hex = '';
+  for (let i = 0; i < len; i++) {
+    const b = u8[start + i]!;
+    hex += HEX_CHARS[b >> 4]! + HEX_CHARS[b & 0x0f]!;
+  }
+  const value = BigInt('0x' + hex);
+  return sign === 1 ? -value : value;
+}
+
+function readSymbolPayload(u8: Uint8Array, start: number, len: number, kind: number): symbol {
+  if (kind === 0) return Symbol(readStr(u8, start, len));
+  if (kind === 1) {
+    if (len !== 0) throwInvalidSymbol();
+    return Symbol();
+  }
+  if (kind === 2) return Symbol.for(readStr(u8, start, len));
+  if (kind === 3) {
+    if (len !== 1 || u8[start]! >= WELL_KNOWN_SYMBOLS.length) throwInvalidSymbol();
+    return WELL_KNOWN_SYMBOLS[u8[start]!]!;
+  }
+  throwInvalidSymbol();
+}
+
+function readDateAt(u8: Uint8Array, p: number): Date {
+  if (p + 8 > u8.byteLength) throw new Error('Truncated date');
+  return new Date(readF64At(u8, p));
+}
+
+function readTypedArrayPayload(u8: Uint8Array, start: number, byteLength: number, subtype: number): ArrayBufferView {
+  if (subtype < 0 || subtype >= TYPED_ARRAY_WIDTHS.length) throw new Error('Invalid typed array subtype');
+  const width = TYPED_ARRAY_WIDTHS[subtype]!;
+  if (byteLength % width !== 0) throw new Error('Invalid typed array byte length');
+  if (byteLength / width > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+  const outBuffer = new ArrayBuffer(byteLength);
+  const dst = new Uint8Array(outBuffer);
+  if (IS_LITTLE_ENDIAN || width === 1) {
+    dst.set(u8.subarray(start, start + byteLength));
+  } else {
+    for (let i = 0; i < byteLength; i += width) {
+      for (let j = 0; j < width; j++) dst[i + j] = u8[start + i + width - 1 - j]!;
+    }
+  }
+  const Ctor = TYPED_ARRAY_CTORS[subtype]!;
+  return new Ctor(outBuffer);
+}
+
+function readAnyValue(u8: Uint8Array): unknown {
+  if (decState.pos >= u8.byteLength) throw new Error('Truncated value type');
+  const type = u8[decState.pos++]!;
+  if (type === 0 || type > MAX_TYPE_TAG) throw new Error(`Unknown value type: ${type}`);
+  return readTypedValue(u8, type);
+}
+
+function readMapAt(u8: Uint8Array): Map<unknown, unknown> {
+  const depth = decState.depth + 1;
+  if (depth > MAX_DECODE_DEPTH) throw new RangeError('Maximum decode depth exceeded');
+  decState.depth = depth;
+  const count = readU32Cursor(u8);
+  if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+  if (count * 2 > u8.byteLength - decState.pos) throw new Error('Collection length exceeds remaining input');
+  const out = new Map<unknown, unknown>();
+  for (let i = 0; i < count; i++) {
+    const key = readAnyValue(u8);
+    const value = readAnyValue(u8);
+    out.set(key, value);
+  }
+  decState.depth = depth - 1;
+  return out;
+}
+
+function readSetAt(u8: Uint8Array): Set<unknown> {
+  const depth = decState.depth + 1;
+  if (depth > MAX_DECODE_DEPTH) throw new RangeError('Maximum decode depth exceeded');
+  decState.depth = depth;
+  const count = readU32Cursor(u8);
+  if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+  if (count > u8.byteLength - decState.pos) throw new Error('Collection length exceeds remaining input');
+  const out = new Set<unknown>();
+  for (let i = 0; i < count; i++) out.add(readAnyValue(u8));
+  decState.depth = depth - 1;
+  return out;
+}
+
 function readPrimitive(u8: Uint8Array, type: number): unknown {
   const p = decState.pos;
   const len = u8.byteLength;
+  if (type === T_NULL) return null;
+  if (type === T_UNDEFINED) return undefined;
+  if (type === T_DATE) {
+    if (p + 8 > len) throw new Error('Truncated date');
+    decState.pos = p + 8;
+    return new Date(readF64At(u8, p));
+  }
+  if (type === T_TYPED_ARRAY) {
+    if (p + 5 > len) throw new Error('Truncated typed array');
+    const subtype = u8[p]!;
+    const n = (u8[p + 1]! | (u8[p + 2]! << 8) | (u8[p + 3]! << 16) | (u8[p + 4]! << 24)) >>> 0;
+    const start = p + 5;
+    if (n > len - start) throw new Error('Truncated typed array');
+    const value = readTypedArrayPayload(u8, start, n, subtype);
+    decState.pos = start + n;
+    return value;
+  }
   if (type === T_STR) {
     if (p + 2 > len) throw new Error('Truncated string length');
     const n = u8[p]! | (u8[p + 1]! << 8);
@@ -1874,6 +2277,24 @@ function readPrimitive(u8: Uint8Array, type: number): unknown {
     if (n > len - start) throw new Error('Truncated string');
     decState.pos = start + n;
     return readStr(u8, start, n);
+  }
+  if (type === T_BIGINT) {
+    if (p + 3 > len) throw new Error('Truncated BigInt');
+    const sign = u8[p]!;
+    const n = u8[p + 1]! | (u8[p + 2]! << 8);
+    if (n > len - p - 3) throw new Error('Truncated BigInt');
+    const value = readBigIntMagnitude(u8, p + 3, n, sign);
+    decState.pos = p + 3 + n;
+    return value;
+  }
+  if (type === T_SYMBOL) {
+    if (p + 3 > len) throw new Error('Truncated symbol');
+    const kind = u8[p]!;
+    const n = u8[p + 1]! | (u8[p + 2]! << 8);
+    if (n > len - p - 3) throw new Error('Truncated symbol');
+    const value = readSymbolPayload(u8, p + 3, n, kind);
+    decState.pos = p + 3 + n;
+    return value;
   }
   if (type === T_I32) {
     if (p + 4 > len) throw new Error('Truncated int32');
@@ -1906,6 +2327,8 @@ function defineDecoded(out: Record<string, unknown>, name: string, value: unknow
 function readTypedValue(u8: Uint8Array, type: number): unknown {
   if (type === T_OBJECT) return readObjectAt(u8);
   if (type === T_ARRAY) return readArrayAt(u8);
+  if (type === T_MAP) return readMapAt(u8);
+  if (type === T_SET) return readSetAt(u8);
   return readPrimitive(u8, type);
 }
 
@@ -1952,12 +2375,49 @@ function decodeFlatObjectFast(
     } else if (type === T_F64) {
       value = readF64At(u8, p);
       p += 8;
-    } else {
+    } else if (type === T_NULL) {
+      value = null;
+    } else if (type === T_UNDEFINED) {
+      value = undefined;
+    } else if (type === T_BIGINT) {
+      const tail = tailMin[i]!;
+      if (len - p < 3 + tail) throwTruncated();
+      const sign = u8[p]!;
+      const n = u8[p + 1]! | (u8[p + 2]! << 8);
+      p += 3;
+      if (n + tail > len - p) throwTruncated();
+      value = readBigIntMagnitude(u8, p, n, sign);
+      p += n;
+    } else if (type === T_SYMBOL) {
+      const tail = tailMin[i]!;
+      if (len - p < 3 + tail) throwTruncated();
+      const kind = u8[p]!;
+      const n = u8[p + 1]! | (u8[p + 2]! << 8);
+      p += 3;
+      if (n + tail > len - p) throwTruncated();
+      value = readSymbolPayload(u8, p, n, kind);
+      p += n;
+    } else if (type === T_DATE) {
+      if (len - p < 8) throwTruncated();
+      value = readDateAt(u8, p);
+      p += 8;
+    } else if (type === T_TYPED_ARRAY) {
+      const tail = tailMin[i]!;
+      if (len - p < 5 + tail) throwTruncated();
+      const subtype = u8[p]!;
+      const n = (u8[p + 1]! | (u8[p + 2]! << 8) | (u8[p + 3]! << 16) | (u8[p + 4]! << 24)) >>> 0;
+      p += 5;
+      if (n + tail > len - p) throwTruncated();
+      value = readTypedArrayPayload(u8, p, n, subtype);
+      p += n;
+    } else if (type === T_STR) {
       const n = u8[p]! | (u8[p + 1]! << 8);
       p += 2;
       if (n + tailMin[i]! > len - p) throwTruncated();
       value = readStr(u8, p, n);
       p += n;
+    } else {
+      throw new Error(`Unknown field type: ${type}`);
     }
     defineDecoded(out, field.name, value);
   }
@@ -2166,7 +2626,7 @@ function readArrayAtInner(u8: Uint8Array): unknown[] { // NOSONAR: hot-path stat
     return out;
   }
   if (kind === 0) {
-    if (count * 2 > len - decState.pos) throw new Error('Collection length exceeds remaining input');
+    if (count > len - decState.pos) throw new Error('Collection length exceeds remaining input');
     const out: unknown[] = new Array(count);
     for (let i = 0; i < count; i++) {
       if (decState.pos >= len) throw new Error('Truncated array element type');
@@ -2257,6 +2717,12 @@ function minRowInfo(fields: readonly HeaderField[], allowComposite = false): {
     else if (type === T_I32) { minRow += 4; hasNumeric = true; }
     else if (type === T_F64) { minRow += 8; hasNumeric = true; }
     else if (type === T_STR) { minRow += 2; stringCount++; }
+    else if (type === T_NULL || type === T_UNDEFINED) { /* zero-byte payload */ }
+    else if (type === T_BIGINT) { minRow += 3; stringCount++; }
+    else if (type === T_SYMBOL) { minRow += 3; stringCount++; }
+    else if (type === T_DATE) minRow += 8;
+    else if (type === T_TYPED_ARRAY) { minRow += 5; stringCount++; }
+    else if (allowComposite && (type === T_MAP || type === T_SET)) { minRow += 4; hasComposite = true; }
     else if (allowComposite && type === T_OBJECT) { minRow += 1; hasComposite = true; }
     else if (allowComposite && type === T_ARRAY) { minRow += 5; hasComposite = true; }
     else throw new Error(`Unknown field type: ${type}`);
@@ -2266,10 +2732,11 @@ function minRowInfo(fields: readonly HeaderField[], allowComposite = false): {
 
 function decoderProperties( // NOSONAR: generated decoder source builder
   fields: readonly HeaderField[], tailMin: readonly number[], limitVar: string, useDataView: boolean,
-): { properties: string; nestedSlots: number; hasBool: boolean } {
+): { properties: string; nestedSlots: number; hasBool: boolean; needsV: boolean } {
   const lines = new Array<string>(fields.length);
   let nestedSlots = 0;
   let hasBool = false;
+  let needsV = false;
   const enforceRowLimit = limitVar === 'rowLimit';
   for (let i = 0; i < fields.length; i++) {
     const { type, name } = fields[i]!;
@@ -2285,11 +2752,38 @@ function decoderProperties( // NOSONAR: generated decoder source builder
       lines[i] = useDataView
         ? `${key}: (p += 8, dv.getFloat64(p - 8, true))`
         : `${key}: (p += 8, readF64At(u8, p - 8))`;
+    } else if (type === T_NULL) {
+      lines[i] = `${key}: null`;
+    } else if (type === T_UNDEFINED) {
+      lines[i] = `${key}: undefined`;
     } else if (type === T_STR) {
       const tail = tailMin[i]!;
       const bound = tail === 0 ? `n > ${limitVar} - p` : `n + ${tail} > ${limitVar} - p`;
       lines[i] = `${key}: (n = u8[p] | (u8[p + 1] << 8), p += 2, ${bound} ? throwTruncated() : (q = p, p += n, readStr(u8, q, n)))`;
+    } else if (type === T_BIGINT) {
+      needsV = true;
+      const tail = tailMin[i]!;
+      lines[i] = `${key}: (${limitVar} - p < ${3 + tail} ? throwTruncated() : (q = u8[p], n = u8[p + 1] | (u8[p + 2] << 8), p += 3, q > 1 ? throwInvalidBigInt() : n + ${tail} > ${limitVar} - p ? throwTruncated() : (v = readBigIntMagnitude(u8, p, n, q), p += n, v)))`;
+    } else if (type === T_SYMBOL) {
+      needsV = true;
+      const tail = tailMin[i]!;
+      lines[i] = `${key}: (${limitVar} - p < ${3 + tail} ? throwTruncated() : (q = u8[p], n = u8[p + 1] | (u8[p + 2] << 8), p += 3, n + ${tail} > ${limitVar} - p ? throwTruncated() : (v = readSymbolPayload(u8, p, n, q), p += n, v)))`;
+    } else if (type === T_DATE) {
+      lines[i] = `${key}: (p += 8, readDateAt(u8, p - 8))`;
+    } else if (type === T_TYPED_ARRAY) {
+      needsV = true;
+      const tail = tailMin[i]!;
+      lines[i] = `${key}: (${limitVar} - p < ${5 + tail} ? throwTruncated() : (q = u8[p], n = (u8[p + 1] | (u8[p + 2] << 8) | (u8[p + 3] << 16) | (u8[p + 4] << 24)) >>> 0, p += 5, n + ${tail} > ${limitVar} - p ? throwTruncated() : (v = readTypedArrayPayload(u8, p, n, q), p += n, v)))`;
+    } else if (type === T_MAP || type === T_SET) {
+      needsV = true;
+      const tail = tailMin[i]!;
+      const tailCheck = tail === 0
+        ? (enforceRowLimit ? 'p > rowLimit ? throwTruncated() : v' : 'v')
+        : `${limitVar} - p < ${tail} ? throwTruncated() : v`;
+      const reader = type === T_MAP ? 'readMapAt' : 'readSetAt';
+      lines[i] = `${key}: (decState.pos = p, v = ${reader}(u8), p = decState.pos, ${tailCheck})`;
     } else if (type === T_OBJECT) {
+      needsV = true;
       const slot = nestedSlots++;
       const tail = tailMin[i]!;
       const tailCheck = tail === 0
@@ -2297,6 +2791,7 @@ function decoderProperties( // NOSONAR: generated decoder source builder
         : `${limitVar} - p < ${tail} ? throwTruncated() : v`;
       lines[i] = `${key}: (decState.pos = p, (v = nd${slot} !== null ? nd${slot}(u8) : null) === null && (v = readObjectAtCached(u8), nd${slot} = decState.lastNested), p = decState.pos, ${tailCheck})`;
     } else if (type === T_ARRAY) {
+      needsV = true;
       const tail = tailMin[i]!;
       const tailCheck = tail === 0
         ? (enforceRowLimit ? 'p > rowLimit ? throwTruncated() : v' : 'v')
@@ -2306,7 +2801,7 @@ function decoderProperties( // NOSONAR: generated decoder source builder
       throw new Error(`Unknown field type: ${type}`);
     }
   }
-  return { properties: lines.join(',\n'), nestedSlots, hasBool };
+  return { properties: lines.join(',\n'), nestedSlots, hasBool, needsV };
 }
 
 function decoderNestedDecls(nestedSlots: number): string {
@@ -2340,12 +2835,53 @@ function compileClosureDecoder(
       } else if (type === T_F64) {
         value = readF64At(u8, p);
         p += 8;
-      } else {
+      } else if (type === T_NULL) {
+        value = null;
+      } else if (type === T_UNDEFINED) {
+        value = undefined;
+      } else if (type === T_BIGINT) {
+        const tail = tailMin[i]!;
+        if (len - p < 3 + tail) throwTruncated();
+        const sign = u8[p]!;
+        const n = u8[p + 1]! | (u8[p + 2]! << 8);
+        p += 3;
+        if (n + tail > len - p) throwTruncated();
+        value = readBigIntMagnitude(u8, p, n, sign);
+        p += n;
+      } else if (type === T_SYMBOL) {
+        const tail = tailMin[i]!;
+        if (len - p < 3 + tail) throwTruncated();
+        const kind = u8[p]!;
+        const n = u8[p + 1]! | (u8[p + 2]! << 8);
+        p += 3;
+        if (n + tail > len - p) throwTruncated();
+        value = readSymbolPayload(u8, p, n, kind);
+        p += n;
+      } else if (type === T_DATE) {
+        value = readDateAt(u8, p);
+        p += 8;
+      } else if (type === T_TYPED_ARRAY) {
+        const tail = tailMin[i]!;
+        if (len - p < 5 + tail) throwTruncated();
+        const subtype = u8[p]!;
+        const n = (u8[p + 1]! | (u8[p + 2]! << 8) | (u8[p + 3]! << 16) | (u8[p + 4]! << 24)) >>> 0;
+        p += 5;
+        if (n + tail > len - p) throwTruncated();
+        value = readTypedArrayPayload(u8, p, n, subtype);
+        p += n;
+      } else if (type === T_MAP || type === T_SET) {
+        decState.pos = p;
+        value = type === T_MAP ? readMapAt(u8) : readSetAt(u8);
+        p = decState.pos;
+        if (len - p < tailMin[i]!) throwTruncated();
+      } else if (type === T_STR) {
         const n = u8[p]! | (u8[p + 1]! << 8);
         p += 2;
         if (n + tailMin[i]! > len - p) throwTruncated();
         value = readStr(u8, p, n);
         p += n;
+      } else {
+        throw new Error(`Unknown field type: ${type}`);
       }
       defineDecoded(out, name, value);
     }
@@ -2362,10 +2898,10 @@ function compileDecoder(header: Uint8Array, fields: readonly HeaderField[], star
   const { minRow, stringCount, hasComposite, tailMin } = minRowInfo(fields, !nested);
   const minTotal = start + minRow;
   const checkHeader = buildHeaderCheckExpr(header, nested);
-  const { properties, nestedSlots, hasBool } = decoderProperties(fields, tailMin, 'len', false);
+  const { properties, nestedSlots, hasBool, needsV } = decoderProperties(fields, tailMin, 'len', false);
   const hasVariable = stringCount > 0 || hasComposite;
   const slotDecls = decoderNestedDecls(nestedSlots);
-  const vDecl = hasComposite ? '  let v;\n' : '';
+  const vDecl = needsV ? '  let v;\n' : '';
   const bDecl = hasBool ? '  let b = 0;\n' : '';
   let lengthCheck: string;
   if (hasVariable) {
@@ -2408,10 +2944,14 @@ ${trailingCheck}
   try {
     compiled = new Function( // NOSONAR: field names are escaped
       'readStr', 'readF64At', 'matchesHeader', 'matchesHeaderAt', 'header',
-      'throwTruncated', 'throwTrailing', 'throwInvalidBool', 'decState', 'readObjectAtCached', 'readArrayAt', source,
+      'throwTruncated', 'throwTrailing', 'throwInvalidBool', 'throwInvalidBigInt', 'throwInvalidSymbol',
+      'readBigIntMagnitude', 'readSymbolPayload', 'readDateAt', 'readTypedArrayPayload', 'readMapAt', 'readSetAt',
+      'decState', 'readObjectAtCached', 'readArrayAt', source,
     )(
       readStr, readF64At, matchesHeader, matchesHeaderAt, header,
-      throwTruncated, throwTrailing, throwInvalidBool, decState, readObjectAtCached, readArrayAt,
+      throwTruncated, throwTrailing, throwInvalidBool, throwInvalidBigInt, throwInvalidSymbol,
+      readBigIntMagnitude, readSymbolPayload, readDateAt, readTypedArrayPayload, readMapAt, readSetAt,
+      decState, readObjectAtCached, readArrayAt,
     ) as HeaderBearingDecoder;
   } catch {
     if (hasComposite) {
@@ -2426,10 +2966,10 @@ ${trailingCheck}
 
 /** Payload-only decoder for rows of a homogeneous object array (header parsed once per array). */
 function compileRowDecoder(fields: readonly HeaderField[]): CheckedDecoder | null {
-  const { minRow, tailMin, hasComposite } = minRowInfo(fields, true);
-  const { properties, nestedSlots, hasBool } = decoderProperties(fields, tailMin, 'len', false);
+  const { minRow, tailMin } = minRowInfo(fields, true);
+  const { properties, nestedSlots, hasBool, needsV } = decoderProperties(fields, tailMin, 'len', false);
   const slotDecls = decoderNestedDecls(nestedSlots);
-  const vDecl = hasComposite ? '  let v;\n' : '';
+  const vDecl = needsV ? '  let v;\n' : '';
   const bDecl = hasBool ? '  let b = 0;\n' : '';
   const source = `"use strict";
 ${slotDecls}return function decodeRow(u8) {
@@ -2446,9 +2986,13 @@ ${properties}
 };`;
   try {
     return new Function( // NOSONAR: field names are escaped
-      'readStr', 'readF64At', 'throwTruncated', 'throwTrailing', 'throwInvalidBool', 'decState', 'readObjectAtCached', 'readArrayAt', source,
+      'readStr', 'readF64At', 'throwTruncated', 'throwTrailing', 'throwInvalidBool', 'throwInvalidBigInt', 'throwInvalidSymbol',
+      'readBigIntMagnitude', 'readSymbolPayload', 'readDateAt', 'readTypedArrayPayload', 'readMapAt', 'readSetAt',
+      'decState', 'readObjectAtCached', 'readArrayAt', source,
     )(
-      readStr, readF64At, throwTruncated, throwTrailing, throwInvalidBool, decState, readObjectAtCached, readArrayAt,
+      readStr, readF64At, throwTruncated, throwTrailing, throwInvalidBool, throwInvalidBigInt, throwInvalidSymbol,
+      readBigIntMagnitude, readSymbolPayload, readDateAt, readTypedArrayPayload, readMapAt, readSetAt,
+      decState, readObjectAtCached, readArrayAt,
     ) as CheckedDecoder;
   } catch {
     return null;
@@ -2498,22 +3042,64 @@ function decodeManyFast(
       } else if (type === T_F64) {
         value = readF64At(u8, p);
         p += 8;
+      } else if (type === T_NULL) {
+        value = null;
+      } else if (type === T_UNDEFINED) {
+        value = undefined;
       } else if (type === T_STR) {
         const n = u8[p]! | (u8[p + 1]! << 8);
         p += 2;
         if (n + tailMin[i]! > rowLimit - p) throwTruncated();
         value = readStr(u8, p, n);
         p += n;
+      } else if (type === T_BIGINT) {
+        const tail = tailMin[i]!;
+        if (rowLimit - p < 3 + tail) throwTruncated();
+        const sign = u8[p]!;
+        const n = u8[p + 1]! | (u8[p + 2]! << 8);
+        p += 3;
+        if (n + tail > rowLimit - p) throwTruncated();
+        value = readBigIntMagnitude(u8, p, n, sign);
+        p += n;
+      } else if (type === T_SYMBOL) {
+        const tail = tailMin[i]!;
+        if (rowLimit - p < 3 + tail) throwTruncated();
+        const kind = u8[p]!;
+        const n = u8[p + 1]! | (u8[p + 2]! << 8);
+        p += 3;
+        if (n + tail > rowLimit - p) throwTruncated();
+        value = readSymbolPayload(u8, p, n, kind);
+        p += n;
+      } else if (type === T_DATE) {
+        if (rowLimit - p < 8) throwTruncated();
+        value = readDateAt(u8, p);
+        p += 8;
+      } else if (type === T_TYPED_ARRAY) {
+        const tail = tailMin[i]!;
+        if (rowLimit - p < 5 + tail) throwTruncated();
+        const subtype = u8[p]!;
+        const n = (u8[p + 1]! | (u8[p + 2]! << 8) | (u8[p + 3]! << 16) | (u8[p + 4]! << 24)) >>> 0;
+        p += 5;
+        if (n + tail > rowLimit - p) throwTruncated();
+        value = readTypedArrayPayload(u8, p, n, subtype);
+        p += n;
+      } else if (type === T_MAP || type === T_SET) {
+        decState.pos = p;
+        value = type === T_MAP ? readMapAt(u8) : readSetAt(u8);
+        p = decState.pos;
+        if (rowLimit - p < tailMin[i]!) throwTruncated();
       } else if (type === T_OBJECT) {
         decState.pos = p;
         value = readObjectAtCached(u8);
         p = decState.pos;
         if (rowLimit - p < tailMin[i]!) throwTruncated();
-      } else {
+      } else if (type === T_ARRAY) {
         decState.pos = p;
         value = readArrayAt(u8);
         p = decState.pos;
         if (rowLimit - p < tailMin[i]!) throwTruncated();
+      } else {
+        throw new Error(`Unknown field type: ${type}`);
       }
       defineDecoded(row, name, value);
     }
@@ -2548,7 +3134,7 @@ function compileManyDecoder(
   const { minRow, stringCount, hasNumeric, hasComposite, tailMin } = minRowInfo(fields, allowComposite);
   const hasVariable = stringCount > 0 || hasComposite;
   const checkHeader = buildHeaderCheckExpr(header);
-  const { properties, nestedSlots, hasBool } = decoderProperties(fields, tailMin, 'rowLimit', hasNumeric);
+  const { properties, nestedSlots, hasBool, needsV } = decoderProperties(fields, tailMin, 'rowLimit', hasNumeric);
   const slotDecls = decoderNestedDecls(nestedSlots);
   const minRowBytes = minRow > 0 ? minRow : 1;
   const countCheck = hasVariable
@@ -2556,7 +3142,7 @@ function compileManyDecoder(
     : `  if (count > Math.floor((len - p) / ${minRowBytes})) throw new Error('Collection length exceeds remaining input');\n  if (len - p !== count * ${minRow}) throwTrailing();`;
   const dvDecl = hasNumeric ? '  const dv = dataViewFor(u8);\n' : '';
   const depthInit = hasComposite ? '  decState.depth = 1;\n' : '';
-  const vDecl = hasComposite ? '  let v;\n' : '';
+  const vDecl = needsV ? '  let v;\n' : '';
   const bDecl = hasBool ? '  let b = 0;\n' : '';
   const limitDecl = hasVariable ? `  let rowLimit = count > 0 ? len - (count - 1) * ${minRow} : len;\n` : '';
   const limitStep = hasVariable ? `    rowLimit += ${minRow};\n` : '';
@@ -2585,9 +3171,13 @@ ${endCheck}  return out;
   try {
     return new Function( // NOSONAR: field names are escaped
       'readStr', 'matchesHeader', 'dataViewFor', 'header', 'throwTruncated', 'throwTrailing', 'throwInvalidBool',
+      'throwInvalidBigInt', 'throwInvalidSymbol', 'readBigIntMagnitude', 'readSymbolPayload',
+      'readDateAt', 'readTypedArrayPayload', 'readMapAt', 'readSetAt',
       'decState', 'readObjectAtCached', 'readArrayAt', source,
     )(
       readStr, matchesHeader, dataViewFor, header, throwTruncated, throwTrailing, throwInvalidBool,
+      throwInvalidBigInt, throwInvalidSymbol, readBigIntMagnitude, readSymbolPayload,
+      readDateAt, readTypedArrayPayload, readMapAt, readSetAt,
       decState, readObjectAtCached, readArrayAt,
     ) as CheckedManyDecoder;
   } catch {

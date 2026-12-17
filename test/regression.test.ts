@@ -278,6 +278,63 @@ describe('canonical boolean decoding', () => {
   });
 });
 
+describe('decoder support for extended values with limits', () => {
+  it('scans and decodes null, undefined, BigInt, and symbols under limits', () => {
+    const local = Symbol('limited-local');
+    const value = {
+      nil: null,
+      missing: undefined,
+      big: -123456789012345678901234567890n,
+      zero: 0n,
+      global: Symbol.for('limited-global'),
+      wellKnown: Symbol.iterator,
+      local,
+      nested: [null, undefined, 2n ** 200n, Symbol.for('nested'), local],
+      date: new Date('2026-12-17T12:00:00Z'),
+      map: new Map<unknown, unknown>([['a', 1n], [2, new Date(0)]]),
+      set: new Set<unknown>([1, 'x', null]),
+      typed: new Uint16Array([1, 65535]),
+    };
+    const bytes = encode(value);
+    const out = decode<typeof value>(bytes, { limits: {} });
+    expect(out.nil).toBeNull();
+    expect(Object.hasOwn(out, 'missing')).toBe(true);
+    expect(out.missing).toBeUndefined();
+    expect(out.big).toBe(value.big);
+    expect(out.zero).toBe(0n);
+    expect(out.global).toBe(value.global);
+    expect(out.wellKnown).toBe(Symbol.iterator);
+    expect(out.local.description).toBe('limited-local');
+    expect(out.nested[0]).toBeNull();
+    expect(out.nested[1]).toBeUndefined();
+    expect(out.nested[2]).toBe(2n ** 200n);
+    expect(out.nested[3]).toBe(Symbol.for('nested'));
+    expect((out.nested[4] as symbol).description).toBe('limited-local');
+    expect(out.date instanceof Date).toBe(true);
+    expect(out.date.getTime()).toBe(value.date.getTime());
+    expect(out.map instanceof Map).toBe(true);
+    expect(out.map.get('a')).toBe(1n);
+    expect((out.map.get(2) as Date).getTime()).toBe(0);
+    expect(out.set instanceof Set).toBe(true);
+    expect(out.set.size).toBe(3);
+    expect(out.typed instanceof Uint16Array).toBe(true);
+    expect([...out.typed]).toEqual([1, 65535]);
+
+    expect(() => decode(new Uint8Array([9, 98, 0, 0, 2, 1, 0, 1]), { limits: {} }))
+      .toThrowError(/BigInt/);
+    expect(() => decode(new Uint8Array([9, 98, 0, 0, 0, 1, 0, 0]), { limits: {} }))
+      .toThrowError(/BigInt/);
+    expect(() => decode(new Uint8Array([10, 115, 0, 0, 4, 0, 0]), { limits: {} }))
+      .toThrowError(/symbol/i);
+    expect(() => decode(new Uint8Array([14, 116, 0, 0, 11, 0, 0, 0, 0]), { limits: {} }))
+      .toThrowError(/typed array/i);
+    expect(() => decode(new Uint8Array([12, 109, 0, 0, 0x40, 0x42, 0x0f, 0x00]), { limits: {} }))
+      .toThrowError(/remaining input/i);
+    expect(() => decode(new Uint8Array([13, 115, 0, 0, 0x40, 0x42, 0x0f, 0x00]), { limits: {} }))
+      .toThrowError(/remaining input/i);
+  });
+});
+
 describe('DecodeLimits validation', () => {
   it('rejects invalid values for every limit field before parsing', () => {
     const single = encode({ a: 1 });
