@@ -17,16 +17,17 @@
 
 # Jargon
 
-Every frame carries its field names and value types, so no separate type definitions or registry are required.
+Jargon encodes JavaScript objects and collections into compact binary frames. Each frame carries its own field names and value types, so no schema, registry, or shared configuration is needed. It has no runtime dependencies and supports richer JavaScript values than JSON, including `BigInt`, `Date`, `Map`, `Set`, symbols, `null`, `undefined`, and typed arrays.
 
-## Quick start
+## Installation
 
 ```sh
-npm install
-npm run build
-npm test
-
+npm install @epikodelabs/jargon
 ```
+
+Requires a modern ESM runtime (Node.js 18+ or a current browser).
+
+## Quick start
 
 ```ts
 import { encode, decode, encodeMany, decodeMany } from '@epikodelabs/jargon';
@@ -34,6 +35,7 @@ import { encode, decode, encodeMany, decodeMany } from '@epikodelabs/jargon';
 type User = { id: number; name: string; active: boolean };
 
 const user: User = { id: 42, name: 'Alice', active: true };
+
 const bytes = encode<User>(user);
 const decoded = decode<User>(bytes);
 // decoded equals { id: 42, name: 'Alice', active: true }
@@ -42,119 +44,80 @@ const users: User[] = [
   user,
   { id: 7, name: 'Bob', active: false },
 ];
+
 const frame = encodeMany(users);       // ArrayBuffer
 const rows = decodeMany<User>(frame);  // User[]
-
 ```
 
-`encode` returns a `Uint8Array`; `encodeMany` returns an exact-sized `ArrayBuffer`. `encodeTo` / `encodeManyTo` write into a caller-owned `Writer` and return a zero-copy view valid until that `Writer` grows or resets.
+`encode` returns a `Uint8Array`; `encodeMany` returns an exact-sized `ArrayBuffer`.
 
-## Public API
-
-* `encode(value, options?) -> Uint8Array`
-* `decode<T>(input, options?) -> T`
-* `encodeMany(values, options?) -> ArrayBuffer`
-* `decodeMany<T>(input, options?) -> T[]`
-* `encodeTo(value, writer, options?) -> Uint8Array`
-* `encodeManyTo(values, writer, options?) -> Uint8Array`
-* `encodeSimple`, `decodeSimple`, `encodeSimpleMany`, `decodeSimpleMany`
-* Lower-level codec API from `src/codec.ts`. These return views backed by reusable internal buffers; copy the result (for example with `.slice()`) before retaining it across later encode calls.
-
-
-* `Writer`, `Reader`, `BinaryCodecError`, `DecodeLimits`, `defaultDecodeLimits`
-
-`encode` / `encodeMany` options:
-
-* `mode?: 'tuples' | 'columns'` — accepted on collections for compatibility; this format always stores row-oriented frames.
-* `omitFieldNames` — rejected because every frame carries field names.
-
-## Collections
-
-Collections use the same field-header format. Homogeneous flat rows share one header; heterogeneous or nested rows use the recursive array encoding.
+Rich values work without any extra setup:
 
 ```ts
-import { encodeMany, decodeMany } from '@epikodelabs/jargon';
+const payload = {
+  createdAt: new Date(),
+  tags: new Set(['typescript', 'binary']),
+  scores: new Map([['math', 98], ['science', 95]]),
+  samples: new Uint16Array([1, 2, 3]),
+  id: 12345678901234567890n,
+  note: null,
+  optional: undefined,
+};
 
-type User = { id: number; name: string; active: boolean };
-const users: User[] = [
-  { id: 42, name: 'Alice', active: true },
-  { id: 7, name: 'Bob', active: false },
-];
-
-const bytes = encodeMany(users, { mode: 'tuples' });
-const usersAgain = decodeMany<User>(bytes);
-
+const restored = decode<typeof payload>(encode(payload));
 ```
 
-## Wire format
+## API
 
-Object frame:
+| Function | Returns | Description |
+| --- | --- | --- |
+| `encode(value, options?)` | `Uint8Array` | Encode a single object |
+| `decode<T>(input, options?)` | `T` | Decode a single object |
+| `encodeMany(values, options?)` | `ArrayBuffer` | Encode a collection |
+| `decodeMany<T>(input, options?)` | `T[]` | Decode a collection |
+| `encodeTo(value, writer, options?)` | `Uint8Array` | Encode into a `Writer` (zero-copy view) |
+| `encodeManyTo(values, writer, options?)` | `Uint8Array` | Encode a collection into a `Writer` |
 
-```
-[type][utf8 name]\0 [type][utf8 name]\0 ... [0] <payload values in header order>
+Options:
 
-```
+- `mode?: 'tuples' | 'columns'` — accepted on collections for compatibility; frames are always row-oriented.
+- `omitFieldNames` — rejected because field names are part of every frame.
 
-* Field type tags: `1` bool (one byte, `0`/`1`), `2` int32 (4 bytes LE), `3` float64 (8 bytes LE), `4` UTF-8 string (`uint16` byte length then bytes), `5` nested object, `6` array, `7` null (0 payload bytes), `8` undefined (0 payload bytes), `9` BigInt (`[sign: 0 positive / 1 negative][uint16 magnitude byte length][big-endian magnitude bytes]`), `10` symbol (`[kind: 0 local with description, 1 local without description, 2 global registered key, 3 well-known symbol id][uint16 payload byte length][payload bytes]`), `11` Date (8-byte float64 LE time value; `NaN` represents an invalid Date), `12` Map (little-endian `uint32` entry count, then key/value pairs each encoded as a 1-byte type tag followed by that value's payload), `13` Set (little-endian `uint32` entry count, then elements each encoded as a 1-byte type tag followed by that value's payload), `14` typed array (`[subtype: 0 Int8Array, 1 Uint8Array, 2 Uint8ClampedArray, 3 Int16Array, 4 Uint16Array, 5 Int32Array, 6 Uint32Array, 7 Float32Array, 8 Float64Array, 9 BigInt64Array, 10 BigUint64Array][uint32 byte length][bytes]`).
-* The final `0` byte terminates the header.
-* Multi-byte lengths and numeric values are little-endian. Field names cannot contain NUL bytes; duplicate names and unknown type tags are rejected by the decoder. BigInt magnitude bytes are canonical (no leading zero; zero has length 0; negative zero is rejected). Symbol payloads are canonical (local-with-description and global kinds carry UTF-8 text; local-without-description has length 0; well-known has one id byte). Typed arrays are encoded in little-endian byte order; their byte length must be divisible by the element width and element count is bounded by `maxCollectionLength`.
-* A flat homogeneous collection frame is `[shared header][uint32 row count][row payloads...]`.
-* Top-level heterogeneous/composite collection frames use the `[0][0xfe]` prefix followed by a recursive array encoding; an array field inside an object starts directly with the array kind byte. Array kinds are `0` generic (type tag per element), `1` homogeneous objects (shared header + count + row payloads), `2` heterogeneous objects (uint32 count + full object frame per element), and `3` primitive arrays of bool/int32/float64/string (`[type][uint32 count][payloads]` after the kind byte).
-* Collections whose rows have no payload bytes (zero fields or only null/undefined fields) are encoded in the recursive format so every row still carries at least one on-wire header byte; collection counts cannot claim objects without input bytes.
-* Shared headers and generated encoders/decoders are cached for repeated shapes.
+Inputs to `decode` / `decodeMany` can be `Uint8Array` or `ArrayBuffer`.
 
 ## Supported values
 
-* Booleans
-* Numbers: int32 when exact and not negative zero, otherwise float64 (`NaN`, `±Infinity`, `-0` preserved)
-* Strings (up to 65,535 UTF-8 bytes)
-* `null` and `undefined` as field/element/Map/Set values (the root value passed to `encode`/`encodeSimple` must be an object record)
-* `BigInt` with arbitrary signed precision up to 65,535 magnitude bytes (sign and magnitude are encoded canonically)
-* Symbols: `Symbol.for(...)` (global registry) and well-known symbols (`Symbol.iterator`, `Symbol.asyncIterator`, etc.) round-trip with identical symbol identity; local `Symbol(description)` / `Symbol()` values round-trip with their description but decode as a new local symbol (local symbol identity cannot be preserved across a byte stream). Symbol-keyed properties are not serialized; only own enumerable string keys are.
-* `Date`: time value including invalid `Date` (`NaN`) is preserved and decodes to a `Date` instance.
-* `Map` and `Set`: insertion order is preserved; primitive, BigInt, symbol, and nested supported values round-trip. Object/array keys or elements decode as new equivalent objects/arrays (object identity is not shared across decode).
-* Typed arrays: `Int8Array`, `Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`, `Float64Array`, `BigInt64Array`, and `BigUint64Array` round-trip with their type, length, and element values; subarray views decode as dense arrays with the same elements. Element count is limited to 1,000,000. `Date`, `Map`, `Set`, and typed arrays are supported as field, array, and Map/Set values; passing one directly as the root object to `encode`/`encodeSimple` throws a `TypeError` instead of degrading to `{}`.
-* Plain arrays (homogeneous primitive arrays of bool/int32/float64/string use compact typed payloads; other/mixed/nested arrays are recursive)
-* Plain objects, null-prototype objects, and class instances using their own enumerable string keys
-* Maximum 4096 fields per object and 1,000,000 items per collection
+- Booleans, numbers (`NaN`, `±Infinity`, and `-0` preserved), and strings
+- `null`, `undefined`, `BigInt`, and symbols
+- Plain objects, null-prototype objects, and class instances (own enumerable string keys)
+- Arrays, `Date`, `Map`, `Set`, and all standard typed arrays
+- Typed arrays: `Int8Array`, `Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`, `Float64Array`, `BigInt64Array`, `BigUint64Array`
 
-Values that throw `Unsupported value type`: functions. Passing a non-object root to `encode`/`encodeSimple` throws `Expected a plain object`; passing a root `Date`/`Map`/`Set`/typed array throws `TypeError` (use them as field/element values). `ArrayBuffer`, `DataView`, and weakly held collections are not supported as semantic types: they are encoded as objects using only their own enumerable properties, so they round-trip as plain objects (usually `{}`) and lose their original behavior. Cyclic graphs are rejected by the encode depth cap (`Maximum encode depth exceeded`). Decoding rejects non-canonical boolean bytes (`> 1`), malformed/non-canonical BigInt and symbol payloads, malformed Date/Map/Set/typed-array payloads, truncated frames, unexpected trailing bytes, duplicate/unknown fields, and oversized/deep frames.
+Notes and limits:
 
-## Getters and mutation
+- Maximum 4,096 fields per object and 1,000,000 items per collection, `Map`, `Set`, or typed array.
+- Strings are limited to 65,535 UTF-8 bytes; `BigInt` magnitude is limited to 65,535 bytes.
+- `Symbol.for(...)` and well-known symbols preserve exact identity; local `Symbol(description)` values preserve their description but decode as a new local symbol.
+- `Map` / `Set` preserve insertion order. Object/array keys decode as new equivalent objects, not the same reference.
+- Symbol-keyed properties are not serialized; only own enumerable string keys are.
+- `Date`, `Map`, `Set`, and typed arrays must be field/element values; the root value passed to `encode` must be an object record.
+- Functions throw `Unsupported value type`. Cyclic graphs are rejected by the depth cap.
+- `ArrayBuffer`, `DataView`, and weakly held collections are not preserved as semantic types (they encode as plain own-property objects, usually `{}`).
 
-Enumerable getters are evaluated during encoding in field order. Reentrant encoding from a getter (for example, calling `encode` or `encodeSimple` inside a getter) runs with isolated encoder state and cannot corrupt the outer frame. Value/type drift between the field scan and payload write is rejected, and prototype mutation during encoding is rejected. Treat getters as synchronous, side-effect-free reads for predictable snapshots.
+## Performance
 
-Decoded objects are created with normal prototypes while own `__proto__` fields are defined safely; inherited prototype properties are ignored during encoding.
+Jargon is designed to be substantially faster and smaller than JSON for typical object workloads.
 
-## Decode limits
+All results below were measured **after warming up** (30 ms time-based warmup per paired benchmark), using the benchmark in `test/codec.test.ts`: median of 5 alternating rounds on Node v22.22.3, win32 x64. See the [full results](#benchmark-results) below. Reproduce locally with `npm test`; values depend on hardware.
 
-`decode(input, { limits })` and `decodeMany(input, { limits })` run a validation pass before decoding when `limits` is provided. `DecodeLimits` defaults are:
+### Benchmark results
 
-| Limit | Default |
-| --- | --- |
-| `maxBytes` | 64 MiB |
-| `maxDepth` | 128 |
-| `maxCollectionLength` | 1,000,000 |
-| `maxStringBytes` | 16 MiB |
-| `maxFields` | 4096 |
+<details>
+<summary>Full warmed-up comparison vs JSON (40 workloads)</summary>
 
-Every supplied limit must be a non-negative safe integer; invalid values throw `BinaryCodecError` before parsing. The scanner enforces the supplied limits and the decoder also checks minimum wire sizes before allocating collection results, including zero-field collections and primitive arrays. When limits are omitted, the fast path skips the extra scanner pass (the codec's fixed internal caps still apply). The lower-level `encodeSimple`/`decodeSimple` APIs use those fixed internal caps and do not take `DecodeLimits`.
+Jargon outperforms JSON across **39 of 40** benchmarked workloads—up to **18.71× faster** single-object decoding and **50.5%–59.9% smaller** homogeneous 1,000-row collection frames—while JSON is **1.13× faster** on `cold encode` when a fresh object layout is encountered every time.
 
-## Low-level I/O primitives
-
-`Writer` and `Reader` are separate general-purpose binary protocol primitives; they do not produce or consume the object-frame format used by `encode`/`decode`.
-
-* `Writer` grows geometrically up to `maxBytes`; `writtenBytes()` is a zero-copy view valid until growth/reset; `finish()` returns an exact independent `ArrayBuffer`.
-* `Reader` does not copy input; typed-array readers return aligned zero-copy views on little-endian hosts and owned copies otherwise.
-* `varuint()` is canonical LEB128; `varuintBigInt()` is canonical unsigned uint64 LEB128.
-
-## Performance vs JSON
-
-Jargon outperforms JSON across **39 of 40** benchmarked workloads—delivering up to **18.71× faster** single-object decoding and cutting payload sizes by **50.5% to 59.9%** on homogeneous 1,000-row collection frames (and **21.9%** on per-row 1,000-row frames)—while JSON is **1.13× faster** on `cold encode` when a fresh object layout is encountered on every operation.
-
-All comparison results below are measured **after warming up** (30 ms time-based warmup per paired benchmark before timing), using the informational benchmark in `test/codec.test.ts`: median of 5 alternating rounds, on **Node v22.22.3, win32 x64, 2026-12-17**. Reproduce with `npm test`; values are local and hardware-dependent.
-
-### Single object (`items = 1`)
+#### Single object (`items = 1`)
 
 | # | Workload | Jargon obj/s | JSON obj/s | Speedup | Jargon B/obj | JSON B/obj |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -180,7 +143,7 @@ All comparison results below are measured **after warming up** (30 ms time-based
 | 19 | `6 numeric fields decode` | 17,137,961 | 1,133,401 | `15.12x faster` | 57 | 50 |
 | 20 | `6 numeric fields round trip` | 5,664,118 | 571,119 | `9.92x faster` | 57 | 50 |
 
-### Repeated objects & collection frames (`items = 1000`)
+#### Repeated objects & collection frames (`items = 1000`)
 
 | # | Category | Workload | Jargon batch/s | JSON batch/s | Jargon obj/s | JSON obj/s | Speedup | Jargon B/obj | JSON B/obj |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -200,7 +163,7 @@ All comparison results below are measured **after warming up** (30 ms time-based
 | 34 | `collection frame` | `30 fields decode` | 1,601 | 448 | 1,601,358 | 448,314 | `3.57x faster` | 177.38 | 379.06 |
 | 35 | `collection frame` | `30 fields round trip` | 386 | 145 | 386,241 | 144,883 | `2.67x faster` | 177.38 | 379.06 |
 
-### Retained output & cold encode
+#### Retained output & cold encode
 
 | # | Category | Workload | Items | Jargon batch/s | JSON batch/s | Jargon obj/s | JSON obj/s | Speedup | Jargon B/obj | JSON B/obj |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -209,28 +172,44 @@ All comparison results below are measured **after warming up** (30 ms time-based
 | 38 | `retained output` | `collection encode + copy` | 1,000 | 14,196 | 2,783 | 14,196,479 | 2,782,802 | `5.10x faster` | 28.92 | 69.96 |
 | 39 | `cold encode` | `6 mixed fields, fresh layout each op` | 1 | 1,157,407 | 1,310,616 | 1,157,407 | 1,310,616 | `1.13x slower` | `-` | `-` |
 
-JSON and Jargon are not semantically identical for values such as `-0`, `NaN`, `Infinity`, typed arrays, or unsupported advanced types; benchmark fixtures use compatible values. Run benchmarks on an otherwise idle machine and compare on the same Node version and hardware.
+JSON and Jargon are not semantically identical for values such as `-0`, `NaN`, `Infinity`, typed arrays, or unsupported types; benchmark fixtures use compatible values. Results are local and hardware-dependent.
 
-## Project layout
+</details>
 
-```
-src/index.ts    public API and decode-limit scanner
-src/codec.ts    field-header codec, generated encoders/decoders, caches
-src/reader.ts   general-purpose Reader primitives and DecodeLimits
-src/writer.ts   general-purpose Writer primitives
-src/errors.ts   BinaryCodecError
-dist/jargon/    self-contained publishable package (single index.js + index.d.ts, package.json, README, LICENSE)
-scripts/        build and dist finalization scripts
-test/           API, codec, I/O, regression, and stress suites
-bench.mjs       quick binary-vs-JSON benchmark (`npm run bench`)
-bench/          additional benchmark harnesses (benchmark.mjs, io.mjs, run.mjs)
-tools/          seeded fuzz/property harness and cold-layout benchmark
+## Decode limits and safety
+
+Pass `limits` to `decode` / `decodeMany` when decoding untrusted input:
+
+```ts
+decode(bytes, {
+  limits: { maxBytes: 1024 * 1024, maxDepth: 32, maxCollectionLength: 10_000 },
+});
 ```
 
-## Development, tests, and benchmarks
+| Limit | Default |
+| --- | --- |
+| `maxBytes` | 64 MiB |
+| `maxDepth` | 128 |
+| `maxCollectionLength` | 1,000,000 |
+| `maxStringBytes` | 16 MiB |
+| `maxFields` | 4096 |
+
+Invalid limit values throw `BinaryCodecError` before parsing. Decoding validates canonical values, truncation, trailing bytes, duplicate fields, and collection sizes before allocating results. When `limits` are omitted, the fast path skips the extra validation pass (fixed internal caps still apply).
+
+Getters are evaluated in field order during encoding. Reentrant encoding from a getter is isolated safely; value/type drift and prototype mutation during encoding are rejected. Own `__proto__` fields are decoded safely, and inherited properties are ignored during encoding.
+
+## Advanced
+
+Lower-level codec functions are available for specialized use:
+
+- `encodeSimple`, `decodeSimple`, `encodeSimpleMany`, `decodeSimpleMany` — return views backed by reusable internal buffers; copy them (for example with `.slice()`) before keeping results across later encode calls.
+- `Writer` and `Reader` — independent general-purpose binary protocol primitives. They do not read or write the object-frame format used by `encode` / `decode`.
+- `BinaryCodecError`, `DecodeLimits`, `defaultDecodeLimits` — error and limit types exported for callers.
+
+## Development
 
 ```sh
-npm run build          # compile TypeScript and finalize dist/jargon/
+npm run build          # build the publishable dist/jargon package (index.js + index.d.ts)
 npm test               # correctness suites (API, I/O, codec, regression)
 npm run test:stress    # informational stress benchmarks; not part of npm test
 npm run pack:check     # preview the publishable dist/jargon package
@@ -240,19 +219,22 @@ npm run pack:check     # preview the publishable dist/jargon package
 npm run bench          # binary vs JSON throughput and size
 npm run bench:quick    # shorter benchmark run
 npm run bench:io       # Writer / Reader microbenchmarks
-npm run bench:simple   # same stress benchmark as test:stress
 node tools/fuzz-codec.mjs --quick   # seeded fuzz/property harness (after build)
 node tools/bench-cold-layout.mjs    # cold-layout/zero-field benchmark (after build)
 ```
 
-```sh
-npm run bench          # binary vs JSON throughput and size
-npm run bench:quick    # shorter benchmark run
-npm run bench:io       # Writer / Reader microbenchmarks
-npm run bench:simple   # same stress benchmark as test:stress
-node tools/fuzz-codec.mjs --quick   # seeded fuzz/property harness (after build)
-node tools/bench-cold-layout.mjs    # cold-layout/zero-field benchmark (after build)
+Project layout:
 
+```text
+src/index.ts    public API and decode-limit scanner
+src/codec.ts    field-header codec and generated encoders/decoders
+src/reader.ts   Reader primitives and DecodeLimits
+src/writer.ts   Writer primitives
+src/errors.ts   BinaryCodecError
+dist/jargon/    publishable package (index.js, index.d.ts, package.json, README.md, LICENSE)
+scripts/        build and dist finalization scripts
+test/           API, codec, I/O, regression, and stress suites
+bench/          benchmark harnesses (benchmark.mjs, io.mjs, run.mjs)
+bench.mjs       quick binary-vs-JSON benchmark
+tools/          seeded fuzz/property harness and cold-layout benchmark
 ```
-
-Benchmarks validate round-trip parity before timing and report median throughput. JSON and this codec are not semantically identical for values such as `-0`, `NaN`, `Infinity`, typed arrays, or unsupported advanced types; fixtures use compatible values. Run on an otherwise idle machine and compare on the same Node version and hardware.
