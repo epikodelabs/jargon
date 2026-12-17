@@ -100,17 +100,242 @@ describe('simple field-header encoder', () => {
     });
   });
 
-  it('keeps rejecting unsupported scalar values and NUL field names on encode', () => {
-    // Prime cached encoder then pass undefined on the first key.
+  it('keeps rejecting unsupported function values and NUL field names on encode', () => {
+    // Prime cached encoder then pass a function on a cached shape.
     for (let i = 0; i < 3; i++) encodeSimple({ missing: 1, other: 'ok' });
-    expect(() => encodeSimple({ missing: undefined, other: 'ok' })).toThrowError(/Unsupported value type/);
-    expect(() => encodeSimple({ nil: null })).toThrowError(/Unsupported value type/);
-    expect(() => encodeSimple({ missing: undefined })).toThrowError(/Unsupported value type/);
-    expect(() => encodeSimple({ big: 1n })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ missing: () => 1, other: 'ok' })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple({ fn: () => 1 })).toThrowError(/Unsupported value type/);
+    expect(() => encodeSimple(new Date(0))).toThrowError(/only supported as field\/element values/);
+    expect(() => encodeSimple(new Map())).toThrowError(/only supported as field\/element values/);
+    expect(() => encodeSimple(new Set())).toThrowError(/only supported as field\/element values/);
+    expect(() => encodeSimple(new Uint8Array([1]))).toThrowError(/only supported as field\/element values/);
     expect(() => encodeSimple({ 'bad\0name': 1 })).toThrowError(/NUL/);
     expect(() => encodeSimple({ 'ключ\0x': 1 })).toThrowError(/NUL/);
     expect(() => encodeSimple({ long: 'x'.repeat(65536) })).toThrowError(/uint16/);
     expect(() => encodeSimple({ long: 'é'.repeat(40000) })).toThrowError(/uint16/);
+  });
+
+  it('round-trips null, undefined, BigInt, and symbol values on warm paths', () => {
+    const local = Symbol('local');
+    const noDescription = Symbol();
+    const globalSym = Symbol.for('jargon.global');
+    const wellKnown = Symbol.iterator;
+    const payload = {
+      nil: null,
+      missing: undefined,
+      zero: 0n,
+      positive: 123456789012345678901234567890n,
+      negative: -98765432109876543210987654321n,
+      huge: 2n ** 8200n,
+      local,
+      noDescription,
+      global: globalSym,
+      wellKnown,
+      nested: { nil: null, missing: undefined, big: 1n << 1000n, sym: Symbol.for('nested') },
+      arrays: {
+        nulls: [null, null],
+        undefs: [undefined, undefined],
+        bigs: [0n, -1n, 1n << 200n],
+        symbols: [Symbol.for('x'), Symbol.asyncIterator],
+        mixed: [null, undefined, 2n, Symbol.for('m'), 's', true, 1.5],
+        zeroRows: [{ a: null }, { a: null }],
+      },
+    };
+    for (let i = 0; i < 4; i++) {
+      const out = decodeSimple(encodeSimple(payload)) as typeof payload;
+      expect(out.nil).toBeNull();
+      expect(Object.hasOwn(out, 'missing')).toBe(true);
+      expect(out.missing).toBeUndefined();
+      expect(out.zero).toBe(0n);
+      expect(out.positive).toBe(payload.positive);
+      expect(out.negative).toBe(payload.negative);
+      expect(out.huge).toBe(payload.huge);
+      expect(typeof out.local).toBe('symbol');
+      expect(out.local.description).toBe('local');
+      expect(out.noDescription.description).toBeUndefined();
+      expect(out.global).toBe(globalSym);
+      expect(out.wellKnown).toBe(wellKnown);
+      expect(out.nested.nil).toBeNull();
+      expect(Object.hasOwn(out.nested, 'missing')).toBe(true);
+      expect(out.nested.missing).toBeUndefined();
+      expect(out.nested.big).toBe(1n << 1000n);
+      expect(out.nested.sym).toBe(Symbol.for('nested'));
+      expect(out.arrays.nulls).toEqual([null, null]);
+      expect(out.arrays.undefs).toEqual([undefined, undefined]);
+      expect(out.arrays.bigs).toEqual([0n, -1n, 1n << 200n]);
+      expect(out.arrays.symbols[0]).toBe(Symbol.for('x'));
+      expect(out.arrays.symbols[1]).toBe(Symbol.asyncIterator);
+      expect(out.arrays.mixed[0]).toBeNull();
+      expect(out.arrays.mixed[1]).toBeUndefined();
+      expect(out.arrays.mixed[2]).toBe(2n);
+      expect(out.arrays.mixed[3]).toBe(Symbol.for('m'));
+      expect(out.arrays.mixed.slice(4)).toEqual(['s', true, 1.5]);
+      expect(out.arrays.zeroRows).toEqual([{ a: null }, { a: null }]);
+    }
+    expect(() => encodeSimple({ huge: 1n << (65535n * 8n) })).toThrowError(/uint16/);
+  });
+
+  it('round-trips collections containing null, undefined, BigInt, and symbols', () => {
+    const rows = [
+      { a: null, b: undefined, c: 1n, d: Symbol.for('r') },
+      { a: null, b: undefined, c: -2n, d: Symbol.iterator },
+    ];
+    for (let i = 0; i < 4; i++) {
+      const out = decodeSimpleMany(encodeSimpleMany(rows));
+      expect(out[0]!.a).toBeNull();
+      expect(Object.hasOwn(out[0]!, 'b')).toBe(true);
+      expect(out[0]!.b).toBeUndefined();
+      expect(out[0]!.c).toBe(1n);
+      expect(out[0]!.d).toBe(Symbol.for('r'));
+      expect(out[1]!.c).toBe(-2n);
+      expect(out[1]!.d).toBe(Symbol.iterator);
+    }
+    const zeroPayloadRows = [{ a: null }, { a: null }];
+    const frame = encodeSimpleMany(zeroPayloadRows);
+    expect(frame[0]).toBe(0);
+    expect(frame[1]).toBe(0xfe);
+    expect(frame[2]).toBe(2); // heterogeneous/recursive fallback keeps >= 1 byte per row
+    expect(decodeSimpleMany(frame)).toEqual(zeroPayloadRows);
+    const local = Symbol('many-local');
+    const localOut = decodeSimpleMany(encodeSimpleMany([{ s: local }, { s: local }]));
+    expect(localOut[0]!.s.description).toBe('many-local');
+  });
+
+  it('round-trips Date, Map, Set, and typed arrays on warm paths', () => {
+    const date = new Date('2026-12-17T12:34:56.789Z');
+    const invalidDate = new Date(Number.NaN);
+    const map = new Map<unknown, unknown>([
+      [1, 'one'],
+      ['two', date],
+      [3n, [1, 2]],
+      [Symbol.for('k'), { a: null }],
+    ]);
+    const set = new Set<unknown>([1, 'x', 2n, null, undefined, date, Symbol.iterator]);
+    const typedArrays = {
+      i8: new Int8Array([-128, 0, 127]),
+      u8: new Uint8Array([0, 255]),
+      u8c: new Uint8ClampedArray([1, 2, 255]),
+      i16: new Int16Array([-32768, 32767]),
+      u16: new Uint16Array([0, 65535]),
+      i32: new Int32Array([-2147483648, 2147483647]),
+      u32: new Uint32Array([0, 4294967295]),
+      f32: new Float32Array([1.5, Number.NaN, -Infinity]),
+      f64: new Float64Array([Math.PI, -0, 1e300]),
+      bi64: new BigInt64Array([-9223372036854775808n, 9223372036854775807n]),
+      bu64: new BigUint64Array([0n, 18446744073709551615n]),
+      sliced: new Uint16Array([9, 8, 7, 6]).subarray(1, 3),
+      empty: new Float32Array(0),
+    };
+    const payload = {
+      date,
+      invalidDate,
+      map,
+      set,
+      typedArrays,
+      nested: { date, map: new Map([['nested', new Set([date])]]), bytes: new Uint8Array([4, 5]) },
+      mixed: [date, map, set, typedArrays.u16, null, 1n],
+    };
+    for (let i = 0; i < 4; i++) {
+      const out = decodeSimple(encodeSimple(payload)) as typeof payload;
+      expect(out.date instanceof Date).toBe(true);
+      expect(out.date.getTime()).toBe(date.getTime());
+      expect(out.invalidDate instanceof Date).toBe(true);
+      expect(Number.isNaN(out.invalidDate.getTime())).toBe(true);
+      expect(out.map instanceof Map).toBe(true);
+      expect(out.map.size).toBe(4);
+      expect(out.map.get(1)).toBe('one');
+      expect((out.map.get('two') as Date).getTime()).toBe(date.getTime());
+      expect(out.map.get(3n)).toEqual([1, 2]);
+      expect(out.map.get(Symbol.for('k'))).toEqual({ a: null });
+      expect(out.set instanceof Set).toBe(true);
+      expect(out.set.size).toBe(7);
+      expect(out.set.has(1)).toBe(true);
+      expect(out.set.has('x')).toBe(true);
+      expect(out.set.has(2n)).toBe(true);
+      expect(out.set.has(null)).toBe(true);
+      expect(out.set.has(undefined)).toBe(true);
+      expect(out.set.has(Symbol.iterator)).toBe(true);
+      expect([...out.set].some((v) => v instanceof Date && v.getTime() === date.getTime())).toBe(true);
+      for (const key of Object.keys(typedArrays) as (keyof typeof typedArrays)[]) {
+        const expected = typedArrays[key];
+        const actual = out.typedArrays[key] as unknown as ArrayBufferView & { length: number };
+        expect(Object.prototype.toString.call(actual)).toBe(Object.prototype.toString.call(expected));
+        expect(actual.length).toBe((expected as unknown as { length: number }).length);
+        expect(actual.byteLength).toBe(expected.byteLength);
+        const expBytes = new Uint8Array(expected.buffer, expected.byteOffset, expected.byteLength);
+        const actBytes = new Uint8Array(actual.buffer, actual.byteOffset, actual.byteLength);
+        expect([...actBytes]).toEqual([...expBytes]);
+      }
+      expect(out.nested.date instanceof Date).toBe(true);
+      expect(out.nested.map instanceof Map).toBe(true);
+      expect([...(out.nested.map.get('nested') as Set<unknown>)][0] instanceof Date).toBe(true);
+      expect([...out.nested.bytes]).toEqual([4, 5]);
+      expect(out.mixed[0] instanceof Date).toBe(true);
+      expect(out.mixed[1] instanceof Map).toBe(true);
+      expect(out.mixed[2] instanceof Set).toBe(true);
+      expect([...out.mixed[3] as Uint16Array]).toEqual([0, 65535]);
+      expect(out.mixed[4]).toBeNull();
+      expect(out.mixed[5]).toBe(1n);
+    }
+    const flatRows = [
+      { d: date, t: new Int16Array([-1, 2]) },
+      { d: invalidDate, t: new Float32Array([1.5]) },
+    ];
+    const compositeRows = [
+      { id: 1, m: new Map([['a', 1]]), s: new Set([1, 2]) },
+      { id: 2, m: new Map(), s: new Set([3]) },
+    ];
+    for (let i = 0; i < 4; i++) {
+      const flatOut = decodeSimpleMany(encodeSimpleMany(flatRows));
+      expect(flatOut[0]!.d instanceof Date).toBe(true);
+      expect(flatOut[0]!.d.getTime()).toBe(date.getTime());
+      expect(flatOut[0]!.t instanceof Int16Array).toBe(true);
+      expect([...flatOut[0]!.t]).toEqual([-1, 2]);
+      expect(Number.isNaN(flatOut[1]!.d.getTime())).toBe(true);
+      expect(flatOut[1]!.t instanceof Float32Array).toBe(true);
+      expect([...flatOut[1]!.t]).toEqual([1.5]);
+      const compOut = decodeSimpleMany(encodeSimpleMany(compositeRows));
+      expect(compOut[0]!.m instanceof Map).toBe(true);
+      expect(compOut[0]!.m.get('a')).toBe(1);
+      expect([...compOut[0]!.s]).toEqual([1, 2]);
+      expect(compOut[1]!.m instanceof Map).toBe(true);
+      expect(compOut[1]!.m.size).toBe(0);
+      expect([...compOut[1]!.s]).toEqual([3]);
+    }
+  });
+
+  it('rejects malformed Date, Map, Set, and typed-array payloads', () => {
+    // Typed array: invalid subtype, length not divisible by width, truncated bytes.
+    expect(() => decodeSimple(new Uint8Array([14, 116, 0, 0, 11, 0, 0, 0, 0]))).toThrowError(/typed array/i);
+    expect(() => decodeSimple(new Uint8Array([14, 116, 0, 0, 3, 1, 0, 0, 0, 1]))).toThrowError(/typed array/i);
+    expect(() => decodeSimple(new Uint8Array([14, 116, 0, 0, 1, 4, 0, 0, 0, 1]))).toThrowError();
+    // Inflated Map/Set counts must not allocate without input bytes.
+    expect(() => decodeSimple(new Uint8Array([12, 109, 0, 0, 0x40, 0x42, 0x0f, 0x00]))).toThrowError(/remaining input/i);
+    expect(() => decodeSimple(new Uint8Array([13, 115, 0, 0, 0x40, 0x42, 0x0f, 0x00]))).toThrowError(/remaining input/i);
+    // Map value type tag 0 is invalid.
+    expect(() => decodeSimple(new Uint8Array([12, 109, 0, 0, 1, 0, 0, 0, 0, 0]))).toThrowError();
+  });
+
+  it('rejects malformed BigInt and symbol payloads on cold and compiled decoders', () => {
+    const validBig = new Uint8Array([9, 98, 0, 0, 0, 2, 0, 1, 0]); // b: 256n
+    expect(decodeSimple(validBig)).toEqual({ b: 256n });
+    expect(decodeSimple(validBig)).toEqual({ b: 256n });
+    expect(() => decodeSimple(new Uint8Array([9, 98, 0, 0, 2, 1, 0, 1]))).toThrowError(/BigInt/);
+    expect(() => decodeSimple(new Uint8Array([9, 98, 0, 0, 1, 0, 0]))).toThrowError(/BigInt/);
+    expect(() => decodeSimple(new Uint8Array([9, 98, 0, 0, 0, 1, 0, 0]))).toThrowError(/BigInt/);
+    expect(() => decodeSimple(new Uint8Array([9, 98, 0, 0, 0, 2, 0, 1]))).toThrowError();
+
+    const validLocal = new Uint8Array([10, 115, 0, 0, 0, 1, 0, 120]); // Symbol('x')
+    expect(decodeSimple(validLocal).s.description).toBe('x');
+    expect(decodeSimple(validLocal).s.description).toBe('x');
+    expect(decodeSimple(new Uint8Array([10, 115, 0, 0, 1, 0, 0])).s.description).toBeUndefined();
+    expect(decodeSimple(new Uint8Array([10, 115, 0, 0, 2, 1, 0, 103])).s).toBe(Symbol.for('g'));
+    expect(decodeSimple(new Uint8Array([10, 115, 0, 0, 3, 1, 0, 3])).s).toBe(Symbol.iterator);
+    expect(() => decodeSimple(new Uint8Array([10, 115, 0, 0, 4, 0, 0]))).toThrowError(/symbol/i);
+    expect(() => decodeSimple(new Uint8Array([10, 115, 0, 0, 1, 1, 0, 97]))).toThrowError(/symbol/i);
+    expect(() => decodeSimple(new Uint8Array([10, 115, 0, 0, 3, 0, 0]))).toThrowError(/symbol/i);
+    expect(() => decodeSimple(new Uint8Array([10, 115, 0, 0, 3, 1, 0, 255]))).toThrowError(/symbol/i);
+    expect(() => decodeSimple(new Uint8Array([10, 115, 0, 0, 0, 2, 0]))).toThrowError();
   });
 
   it('handles UTF-8 edge cases, BOM, surrogates, and long strings consistently with TextEncoder', () => {
@@ -178,7 +403,7 @@ describe('simple field-header encoder', () => {
     decodeSimple(encodeSimple({}));
     expect(() => decodeSimple(new Uint8Array([]))).toThrowError(/Unterminated/);
     expect(() => decodeSimple(new Uint8Array([T_I32, 0x61]))).toThrowError(/Unterminated/);
-    expect(() => decodeSimple(new Uint8Array([9, 0x61, 0, 0]))).toThrowError(/Unknown field type/);
+    expect(() => decodeSimple(new Uint8Array([15, 0x61, 0, 0]))).toThrowError(/Unknown field type/);
     expect(() => decodeSimple(new Uint8Array([T_BOOL, 0x61, 0, 0]))).toThrowError();
     expect(() => decodeSimple(new Uint8Array([T_I32, 0x61, 0, 0]))).toThrowError();
     expect(() => decodeSimple(new Uint8Array([T_I32, 0x61, 0, 0, 1, 2, 3]))).toThrowError();

@@ -95,10 +95,57 @@ describe('binary object codec', () => {
         expect(output.n).toBe(value);
       });
     }
-    it('rejects unsupported scalar values', () => {
-      expect(() => encode({ n: null })).toThrowError(/Unsupported value type/);
-      expect(() => encode({ n: undefined })).toThrowError(/Unsupported value type/);
-      expect(() => encode({ n: 1n })).toThrowError(/Unsupported value type/);
+    it('round-trips null, undefined, BigInt, and symbol values', () => {
+      const local = Symbol('local');
+      const input = {
+        nil: null,
+        missing: undefined,
+        big: 2n ** 8200n,
+        negative: -123456789012345678901234567890n,
+        global: Symbol.for('global'),
+        wellKnown: Symbol.iterator,
+        local,
+      };
+      const output = decode<typeof input>(encode(input));
+      expect(output.nil).toBeNull();
+      expect(Object.hasOwn(output, 'missing')).toBe(true);
+      expect(output.missing).toBeUndefined();
+      expect(output.big).toBe(input.big);
+      expect(output.negative).toBe(input.negative);
+      expect(output.global).toBe(Symbol.for('global'));
+      expect(output.wellKnown).toBe(Symbol.iterator);
+      expect(output.local.description).toBe('local');
+    });
+    it('round-trips Date, Map, Set, and typed arrays', () => {
+      const date = new Date('2026-12-17T12:34:56.789Z');
+      const input = {
+        date,
+        map: new Map<unknown, unknown>([[1, 'one'], ['d', date], [2n, [1, 2]]]),
+        set: new Set<unknown>([1, 'two', null, 3n]),
+        bytes: new Uint16Array([1, 258, 65535]),
+        float: new Float64Array([Math.PI, -0, 1e300]),
+        big: new BigInt64Array([-9223372036854775808n, 9223372036854775807n]),
+      };
+      const output = decode<typeof input>(encode(input));
+      expect(output.date instanceof Date).toBe(true);
+      expect(output.date.getTime()).toBe(date.getTime());
+      expect(output.map instanceof Map).toBe(true);
+      expect(output.map.get(1)).toBe('one');
+      expect((output.map.get('d') as Date).getTime()).toBe(date.getTime());
+      expect(output.map.get(2n)).toEqual([1, 2]);
+      expect(output.set instanceof Set).toBe(true);
+      expect([...output.set]).toEqual([1, 'two', null, 3n]);
+      expect(output.bytes instanceof Uint16Array).toBe(true);
+      expect([...output.bytes]).toEqual([1, 258, 65535]);
+      expect(output.float instanceof Float64Array).toBe(true);
+      expect(Object.is(output.float[1], -0)).toBe(true);
+      expect(output.float[0]).toBe(Math.PI);
+      expect(output.big instanceof BigInt64Array).toBe(true);
+      expect(output.big[0]).toBe(-9223372036854775808n);
+      expect(output.big[1]).toBe(9223372036854775807n);
+    });
+    it('rejects unsupported function values', () => {
+      expect(() => encode({ n: () => 1 })).toThrowError(/Unsupported value type/);
     });
   });
 
@@ -144,7 +191,7 @@ describe('binary object codec', () => {
       expect(decodeMany(encodeMany(input, { mode: 'columns' }))).toEqual(input);
     });
     it('rejects unknown header field types', () => {
-      expect(() => decode(new Uint8Array([9, 0x61, 0, 0]))).toThrowError(/Unknown field type/);
+      expect(() => decode(new Uint8Array([15, 0x61, 0, 0]))).toThrowError(/Unknown field type/);
     });
   });
 
@@ -277,9 +324,8 @@ describe('binary object codec', () => {
       expect(() => decode(structArray, { limits: { maxStringBytes: 1 } })).toThrowError(/maxStringBytes/);
     });
 
-    it('rejects unsupported advanced value types consistently', () => {
-      expect(() => encode({ n: 2n ** 8200n })).toThrowError(/Unsupported value type/);
-      expect(() => encode({ n: null })).toThrowError(/Unsupported value type/);
+    it('rejects unsupported function values consistently', () => {
+      expect(() => encode({ n: () => 1 })).toThrowError(/Unsupported value type/);
     });
   });
 });

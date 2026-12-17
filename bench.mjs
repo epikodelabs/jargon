@@ -107,6 +107,9 @@ console.table(tests.map(({ name, medianPerSec }) => ({
 
 const byName = Object.fromEntries(tests.map(x => [x.name, x.medianPerSec]));
 console.log('\nRelative throughput (binary / corresponding JSON operation)');
+console.log(`single encode vs stringify: ${ratio(byName['single / binary encode'], byName['single / JSON.stringify'])}`);
+console.log(`single decode vs parse:     ${ratio(byName['single / binary decode'], byName['single / JSON.parse'])}`);
+console.log(`single round trip vs JSON:  ${ratio(byName['single / binary encode + decode'], byName['single / JSON stringify + parse'])}`);
 for (const mode of ['tuples', 'columns']) {
   const encodeOps = byName[`collection / binary ${mode} encode`];
   const decodeOps = byName[`collection / binary ${mode} decode`];

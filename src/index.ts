@@ -1,5 +1,5 @@
 import { BinaryCodecError } from './errors.js';
-import { defaultDecodeLimits, Reader, validateDecodeLimits, type DecodeLimits } from './reader.js';
+import { defaultDecodeLimits, validateDecodeLimits, type DecodeLimits } from './reader.js';
 import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from './codec.js';
 import { Writer } from './writer.js';
 
@@ -29,6 +29,16 @@ const T_F64 = 3;
 const T_STR = 4;
 const T_OBJECT = 5;
 const T_ARRAY = 6;
+const T_NULL = 7;
+const T_UNDEFINED = 8;
+const T_BIGINT = 9;
+const T_SYMBOL = 10;
+const T_DATE = 11;
+const T_MAP = 12;
+const T_SET = 13;
+const T_TYPED_ARRAY = 14;
+const MAX_TYPE_TAG = T_TYPED_ARRAY;
+const TYPED_ARRAY_WIDTHS = [1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8];
 
 function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<DecodeLimits>, many: boolean): void {
   const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -56,7 +66,7 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
       need(1);
       const type = u8[pos++]!;
       if (type === 0) break;
-      if (type > T_ARRAY) throw new BinaryCodecError(`Unknown field type: ${type}`);
+      if (type > MAX_TYPE_TAG) throw new BinaryCodecError(`Unknown field type: ${type}`);
       const nameStart = pos;
       while (pos < len && u8[pos] !== 0) pos++;
       if (pos >= len) throw new BinaryCodecError('Unterminated field name');
@@ -77,6 +87,52 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
     if (type === T_BOOL) { need(1); pos += 1; return; }
     if (type === T_I32) { need(4); pos += 4; return; }
     if (type === T_F64) { need(8); pos += 8; return; }
+    if (type === T_NULL || type === T_UNDEFINED) return;
+    if (type === T_BIGINT) {
+      need(3);
+      const sign = u8[pos]!;
+      if (sign > 1) throw new BinaryCodecError('Invalid BigInt value');
+      const n = u8[pos + 1]! | (u8[pos + 2]! << 8);
+      pos += 3;
+      need(n);
+      if (n === 0) {
+        if (sign !== 0) throw new BinaryCodecError('Invalid BigInt value');
+      } else if (u8[pos] === 0) {
+        throw new BinaryCodecError('Invalid BigInt value');
+      }
+      pos += n;
+      return;
+    }
+    if (type === T_SYMBOL) {
+      need(3);
+      const kind = u8[pos]!;
+      if (kind > 3) throw new BinaryCodecError('Invalid symbol value');
+      const n = u8[pos + 1]! | (u8[pos + 2]! << 8);
+      pos += 3;
+      if (n > l.maxStringBytes) throw new BinaryCodecError('String too long (maxStringBytes)');
+      need(n);
+      if ((kind === 1 && n !== 0) || (kind === 3 && n !== 1)) {
+        throw new BinaryCodecError('Invalid symbol value');
+      }
+      pos += n;
+      return;
+    }
+    if (type === T_DATE) { need(8); pos += 8; return; }
+    if (type === T_TYPED_ARRAY) {
+      need(5);
+      const subtype = u8[pos]!;
+      if (subtype > 10) throw new BinaryCodecError('Invalid typed array subtype');
+      const byteLength = (u8[pos + 1]! | (u8[pos + 2]! << 8) | (u8[pos + 3]! << 16) | (u8[pos + 4]! << 24)) >>> 0;
+      const width = TYPED_ARRAY_WIDTHS[subtype]!;
+      if (byteLength % width !== 0) throw new BinaryCodecError('Invalid typed array byte length');
+      if (byteLength / width > l.maxCollectionLength) throw new BinaryCodecError('Collection length exceeds limit');
+      pos += 5;
+      need(byteLength);
+      pos += byteLength;
+      return;
+    }
+    if (type === T_MAP) { scanMap(depth); return; }
+    if (type === T_SET) { scanSet(depth); return; }
     if (type === T_STR) {
       need(2);
       const n = u8[pos]! | (u8[pos + 1]! << 8);
@@ -89,6 +145,30 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
     if (type === T_OBJECT) { scanObject(depth); return; }
     if (type === T_ARRAY) { scanArray(depth); return; }
     throw new BinaryCodecError(`Unknown value type: ${type}`);
+  }
+
+  function scanAnyValue(depth: number): void {
+    need(1);
+    const type = u8[pos++]!;
+    if (type === 0 || type > MAX_TYPE_TAG) throw new BinaryCodecError(`Unknown value type: ${type}`);
+    scanValue(type, depth);
+  }
+
+  function scanMap(depth: number): void {
+    if (depth > l.maxDepth) throw new BinaryCodecError('Maximum depth exceeded (maxDepth)');
+    const count = readCount();
+    if (count * 2 > len - pos) throw new BinaryCodecError('Collection length exceeds remaining input');
+    for (let i = 0; i < count; i++) {
+      scanAnyValue(depth + 1);
+      scanAnyValue(depth + 1);
+    }
+  }
+
+  function scanSet(depth: number): void {
+    if (depth > l.maxDepth) throw new BinaryCodecError('Maximum depth exceeded (maxDepth)');
+    const count = readCount();
+    if (count > len - pos) throw new BinaryCodecError('Collection length exceeds remaining input');
+    for (let i = 0; i < count; i++) scanAnyValue(depth + 1);
   }
 
   function scanObject(depth: number): void {
