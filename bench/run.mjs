@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { writeFileSync } from 'node:fs';
-import { encodeMany, decodeMany } from '../dist/index.js';
+import { encodeMany, decodeMany } from '../dist/jargon/index.js';
 
 const SAMPLE_MS = Number(process.env.BENCH_SAMPLE_MS ?? 100);
 const SAMPLES = Number(process.env.BENCH_SAMPLES ?? 7);

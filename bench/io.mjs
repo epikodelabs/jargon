@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { Writer, Reader } from '../dist/index.js';
+import { Writer, Reader } from '../dist/jargon/index.js';
 
 const ITEMS = Number(process.env.IO_ITEMS ?? 256);
 const TARGET_MS = Number(process.env.IO_BENCH_MS ?? 200);
