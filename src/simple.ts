@@ -468,6 +468,7 @@ function writeHeaderBytes(dst: Uint8Array, keys: readonly string[], types: Array
 }
 
 function buildShape(keys: readonly string[], types: readonly number[], prebuiltHeader?: Uint8Array): Shape {
+  if (keys.length > MAX_FIELDS) throw new RangeError('Too many fields (maxFields)');
   let composite = false;
   if (prebuiltHeader !== undefined) {
     for (const t of types) {
@@ -809,10 +810,8 @@ function writeStringValue(s: string): void {
 function inferObjectSchema(value: Record<string, unknown>): { keys: string[]; types: number[] } {
   const keys: string[] = [];
   const types: number[] = [];
-  const proto = (value as { __proto__?: unknown }).__proto__; // NOSONAR: fast prototype guard in hot path
-  const ownOnly = proto !== Object.prototype && proto !== undefined;
   for (const key in value) {
-    if (ownOnly && !Object.hasOwn(value, key)) continue;
+    if (!Object.hasOwn(value, key)) continue;
     keys.push(key);
     types.push(valueType(value[key]));
   }
@@ -908,10 +907,9 @@ function writeArray(value: readonly unknown[]): void { // NOSONAR: hot-path stat
         let homogeneous = true;
         for (let i = 1; i < len; i++) {
           const row = value[i] as Record<string, unknown>;
-          const rowProto = (row as { __proto__?: unknown }).__proto__; // NOSONAR: fast prototype guard in hot path
-          if (rowProto !== Object.prototype && rowProto !== undefined) { homogeneous = false; break; }
           let j = 0;
           for (const key in row) {
+            if (!Object.hasOwn(row, key)) continue;
             if (j >= kLen || key !== keys[j]) { homogeneous = false; break; }
             const rt = valueType(row[key]);
             const ct = types[j]!;
@@ -1008,7 +1006,9 @@ function promoteOrHitLayout(
     return;
   }
   const keys: string[] = [];
-  for (const key in value) keys.push(key);
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) keys.push(key);
+  }
   const types: number[] = [];
   let p = 0;
   while (p < hp - 1) {
@@ -1054,9 +1054,12 @@ export function encodeSimple(value: Record<string, unknown>): Uint8Array { // NO
   let pcap = pbuf.byteLength;
   let hp = 0;
   let pp = 0;
+  let fieldCount = 0;
   let hash = 0x811c9dc5;
 
   for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    if (++fieldCount > MAX_FIELDS) throw new RangeError('Too many fields (maxFields)');
     const v = value[key];
     const tv = typeof v;
     let type: number;
@@ -1167,10 +1170,8 @@ function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: strin
   }
   const keys: string[] = [];
   const types: number[] = [];
-  const firstProto = (first as { __proto__?: unknown }).__proto__; // NOSONAR: fast prototype guard in hot path
-  const firstOwnOnly = firstProto !== Object.prototype && firstProto !== undefined;
   for (const key in first) {
-    if (firstOwnOnly && !Object.hasOwn(first, key)) continue;
+    if (!Object.hasOwn(first, key)) continue;
     keys.push(key);
     types.push(valueType(first[key]));
   }
@@ -1181,11 +1182,9 @@ function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: strin
     if (row === null || row === undefined || typeof row !== 'object' || Array.isArray(row)) {
       throw new TypeError('encodeSimpleMany() expects plain objects');
     }
-    const rowProto = (row as { __proto__?: unknown }).__proto__; // NOSONAR: fast prototype guard in hot path
-    const rowOwnOnly = rowProto !== Object.prototype && rowProto !== undefined;
     let i = 0;
     for (const key in row) {
-      if (rowOwnOnly && !Object.hasOwn(row, key)) continue;
+      if (!Object.hasOwn(row, key)) continue;
       if (i >= kLen || key !== keys[i]) return null;
       const type = valueType(row[key]);
       const current = types[i]!;
