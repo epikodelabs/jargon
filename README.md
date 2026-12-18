@@ -85,30 +85,37 @@ Options:
 
 Inputs to `decode` / `decodeMany` can be `Uint8Array` or `ArrayBuffer`.
 
-## Supported values
+## Supported values and round-trip guarantees
 
-- Booleans, numbers (`NaN`, `±Infinity`, and `-0` preserved), and strings
-- `null`, `undefined`, `BigInt`, and symbols
-- Plain objects, null-prototype objects, and class instances (own enumerable string keys)
-- Arrays, `Date`, `Map`, `Set`, and all standard typed arrays
-- Typed arrays: `Int8Array`, `Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`, `Float64Array`, `BigInt64Array`, `BigUint64Array`
+| Value kind | Round-trip guarantee |
+| --- | --- |
+| Booleans | Exact boolean value preserved. |
+| Numbers | Exact JavaScript number value preserved. Values in the int32 range use 4-byte int32; others use IEEE-754 float64. `-0`, `NaN`, `Infinity`, and `-Infinity` are preserved (`NaN` remains `NaN`; NaN payload bits are not part of the contract). |
+| Strings | Exact UTF-16 text preserved as UTF-8, including embedded `\0` bytes. Lone UTF-16 surrogates normalize to `U+FFFD` (matching `TextEncoder`). Maximum 65,535 UTF-8 bytes; larger strings throw. Malformed UTF-8 frames are rejected. |
+| `null` / `undefined` | Exact value and own-property presence preserved, including distinction between `null`, `undefined`, and an absent property. Supported as fields, array elements, and `Map`/`Set` entries. |
+| `BigInt` | Exact signed arbitrary-precision value preserved up to 65,535 magnitude bytes; larger values throw. Zero and negative values are canonical. |
+| Symbols | `Symbol.for(key)` and standard well-known symbols preserve exact identity. Local `Symbol(description)` / `Symbol()` preserve their description (including the distinction between no description and `''`) but decode as a new local symbol; local symbol identity is not preserved. Symbol-keyed properties are not serialized. |
+| `Date` | Exact time value preserved, including invalid `Date` (`NaN`). Decodes as a `Date`; subclasses decode as `Date`. |
+| `Map` / `Set` | Insertion order and all entries/elements are preserved. Primitive, `BigInt`, global/well-known symbol, `Date`, typed-array, and nested supported values round-trip exactly. Object/array keys or elements decode as new equivalent objects, not the same reference. `Map`/`Set` follow normal JavaScript `SameValueZero` behavior for `NaN` and `-0`. |
+| Typed arrays | All 11 standard types (`Int8Array`, `Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`, `Float64Array`, `BigInt64Array`, `BigUint64Array`) preserve exact type, length, and element bytes/values. Subarray/offset views decode as dense zero-offset arrays of the same type with the same bytes. Byte order is normalized to little-endian. Maximum 1,000,000 elements. |
+| Objects | Own enumerable string keys and values are preserved in order. Prototype identity (null-prototype, class/custom prototype) and non-enumerable properties are not preserved; decoded objects are plain `Object`s. Own `__proto__` keys are defined safely; inherited properties are ignored. Getters are evaluated in field order; reentrant encoding is isolated; two-pass type/value drift and prototype mutation during encoding are rejected. |
+| Arrays | Length, order, and dense element values are preserved; sparse holes decode as explicit `undefined`. Homogeneous primitive arrays, heterogeneous arrays, nested arrays, and empty arrays are supported. Maximum 1,000,000 elements. |
+| Cyclic / deep structures | Cyclic graphs and nesting beyond the encode depth cap (512 levels) throw `RangeError`; decoding beyond the decode depth cap (512, or `limits.maxDepth` when supplied) throws `RangeError`. |
+| Empty / structural cases | Empty objects, arrays, `Map`s, `Set`s, strings, and typed arrays round-trip without special cases. Maximum 4,096 fields per object. |
 
-Notes and limits:
+Not supported or lossy:
 
-- Maximum 4,096 fields per object and 1,000,000 items per collection, `Map`, `Set`, or typed array.
-- Strings are limited to 65,535 UTF-8 bytes; `BigInt` magnitude is limited to 65,535 bytes.
-- `Symbol.for(...)` and well-known symbols preserve exact identity; local `Symbol(description)` values preserve their description but decode as a new local symbol.
-- `Map` / `Set` preserve insertion order. Object/array keys decode as new equivalent objects, not the same reference.
-- Symbol-keyed properties are not serialized; only own enumerable string keys are.
-- `Date`, `Map`, `Set`, and typed arrays must be field/element values; the root value passed to `encode` must be an object record.
-- Functions throw `Unsupported value type`. Cyclic graphs are rejected by the depth cap.
-- `ArrayBuffer`, `DataView`, and weakly held collections are not preserved as semantic types (they encode as plain own-property objects, usually `{}`).
+- Functions throw `Unsupported value type`.
+- The root value passed to `encode`/`encodeFast` must be an object record; passing a root `Date`, `Map`, `Set`, or typed array throws `TypeError`.
+- `ArrayBuffer`, `DataView`, and weakly held collections (`WeakMap`, `WeakSet`, `WeakRef`) are not preserved as semantic types — they encode as plain own-property objects (usually `{}`).
+- Cross-realm built-in instances (`Date`/`Map`/`Set`/typed arrays from another realm) are treated as generic objects because detection uses `instanceof`.
+- Malformed frames (truncated data, trailing bytes, duplicate/unknown fields, invalid UTF-8, non-canonical booleans/BigInt/symbols, malformed typed arrays/collections) are rejected.
 
 ## Performance
 
 Jargon is designed to be substantially faster and smaller than JSON for typical object workloads.
 
-All results below were measured **after warming up** (30 ms time-based warmup per paired benchmark), using the benchmark in `test/codec.test.ts`: median of 5 alternating rounds on Node v22.22.3, win32 x64. See the [full results](#benchmark-results) below. Reproduce locally with `npm test`; values depend on hardware.
+All results below were measured **after warming up** (30 ms time-based warmup per paired benchmark), using [bench.mjs](bench.mjs) (`npm run bench`): median of 5 alternating rounds on Node v22.22.3, win32 x64. See the [full results](#benchmark-results) below. Reproduce locally with `npm run bench`; values depend on hardware.
 
 ### Benchmark results
 
@@ -202,7 +209,8 @@ Getters are evaluated in field order during encoding. Reentrant encoding from a 
 
 Lower-level codec functions are available for specialized use:
 
-- `encodeSimple`, `decodeSimple`, `encodeSimpleMany`, `decodeSimpleMany` — return views backed by reusable internal buffers; copy them (for example with `.slice()`) before keeping results across later encode calls.
+- `encodeFast`, `encodeFastMany` — encode into reusable internal buffers and return views; copy them (for example with `.slice()`) before keeping results across later encode calls.
+- `decodeFast`, `decodeFastMany` — decode without option/limit scanning; use `decode` / `decodeMany` when caller-supplied limits are required.
 - `Writer` and `Reader` — independent general-purpose binary protocol primitives. They do not read or write the object-frame format used by `encode` / `decode`.
 - `BinaryCodecError`, `DecodeLimits`, `defaultDecodeLimits` — error and limit types exported for callers.
 
@@ -210,18 +218,34 @@ Lower-level codec functions are available for specialized use:
 
 ```sh
 npm run build          # build the publishable dist/jargon package (index.js + index.d.ts)
-npm test               # correctness suites (API, I/O, codec, regression)
+npm test               # test matrix: unit, round-trip, boundary, regression, fuzz,
+                       # property, compatibility, and cross-runtime Node
+npm run test:all       # full matrix + stress
 npm run test:stress    # informational stress benchmarks; not part of npm test
 npm run pack:check     # preview the publishable dist/jargon package
 ```
 
+Test matrix entry points:
+
 ```sh
-npm run bench          # binary vs JSON throughput and size
-npm run bench:quick    # shorter benchmark run
-npm run bench:io       # Writer / Reader microbenchmarks
-node tools/fuzz-codec.mjs --quick   # seeded fuzz/property harness (after build)
-node tools/bench-cold-layout.mjs    # cold-layout/zero-field benchmark (after build)
+npm run test:unit           # API, codec, and Writer/Reader unit suites
+npm run test:roundtrip      # supported-value round-trip guarantee suite
+npm run test:boundary       # maximum lengths, counts, and depth boundaries
+npm run test:regression     # previously discovered bugs and hardening checks
+npm run test:fuzz           # seeded deterministic fuzz/property suite
+npm run test:property       # structural invariants and canonical re-encoding
+npm run test:compatibility  # fixed v1 wire-format fixtures
+npm run test:cross-runtime  # runtime-neutral suite (Node)
+npm run test:browser        # runtime-neutral suite in headless Chromium (Playwright)
+npm run test:stress         # stress suite for large collections/nesting
+npm run bench               # warmed-up Jargon vs JSON benchmark
+npm run bench:quick         # fewer benchmark rounds
+npm run bench:io            # Writer / Reader microbenchmarks
+npm run bench:io:quick      # shorter Writer / Reader microbenchmarks
+npm run bench:cold          # adversarial cold-layout/cache-churn probe
 ```
+
+All benchmarks live in [bench.mjs](bench.mjs): the default mode compares Jargon with JSON, `--io` measures lower-level `Writer`/`Reader` primitives, and `--cold` runs the cold-layout/zero-field probe (pass a label as `node bench.mjs --cold <label>`).
 
 Project layout:
 
@@ -233,8 +257,7 @@ src/writer.ts   Writer primitives
 src/errors.ts   BinaryCodecError
 dist/jargon/    publishable package (index.js, index.d.ts, package.json, README.md, LICENSE)
 scripts/        build and dist finalization scripts
-test/           API, codec, I/O, regression, and stress suites
-bench/          benchmark harnesses (benchmark.mjs, io.mjs, run.mjs)
-bench.mjs       quick binary-vs-JSON benchmark
-tools/          seeded fuzz/property harness and cold-layout benchmark
+tests/          categorized *.spec.ts suites (unit, round-trip, boundary, regression,
+                fuzz, property, compatibility, cross-runtime, stress)
+bench.mjs       benchmark suite (JSON comparison, Writer/Reader, cold-layout modes)
 ```
