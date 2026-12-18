@@ -21,23 +21,23 @@ function indexOfBytes(haystack: ArrayBuffer | Uint8Array, needle: string, from =
 function containsBytes(haystack: ArrayBuffer | Uint8Array, needle: string): boolean {
   return indexOfBytes(haystack, needle) !== -1;
 }
-import { decode, decodeMany, decodeSimple, decodeSimpleMany, encode, encodeMany, encodeSimple, encodeSimpleMany } from '../src/index.js';
+import { decode, decodeMany, decodeFast, decodeFastMany, encode, encodeMany, encodeFast, encodeFastMany } from '../src/index.js';
 
 type User = { id: number; name: string; active: boolean; extra?: unknown };
 
 describe('binary object codec', () => {
-  it('uses the simple field-header format and interoperates with simple APIs', () => {
+  it('uses the field-header format and interoperates with fast APIs', () => {
     const value = { id: 7, name: 'Ada', active: true };
     const bytes = encode(value);
     expect(bytes[0]).toBe(2); // T_I32
     expect(containsBytes(bytes, 'name')).toBe(true);
-    expect(decodeSimple(bytes)).toEqual(value);
-    expect(decode(encodeSimple(value))).toEqual(value);
+    expect(decodeFast(bytes)).toEqual(value);
+    expect(decode(encodeFast(value))).toEqual(value);
 
     const rows = [{ id: 1, name: 'A', active: true }, { id: 2, name: 'B', active: false }];
     const frame = encodeMany(rows);
-    expect(decodeSimpleMany(new Uint8Array(frame))).toEqual(rows);
-    expect(decodeMany(encodeSimpleMany(rows))).toEqual(rows);
+    expect(decodeFastMany(new Uint8Array(frame))).toEqual(rows);
+    expect(decodeMany(encodeFastMany(rows))).toEqual(rows);
   });
   it('round-trips nested values and arrays', () => {
     const input = { numbers: [NaN, Infinity, -Infinity, -0], list: [1, 'x', false], nested: { ok: true, text: 'héllo' } };
@@ -127,20 +127,20 @@ describe('binary object codec', () => {
         big: new BigInt64Array([-9223372036854775808n, 9223372036854775807n]),
       };
       const output = decode<typeof input>(encode(input));
-      expect(output.date instanceof Date).toBe(true);
+      expect(output.date).toBeInstanceOf(Date);
       expect(output.date.getTime()).toBe(date.getTime());
-      expect(output.map instanceof Map).toBe(true);
+      expect(output.map).toBeInstanceOf(Map);
       expect(output.map.get(1)).toBe('one');
       expect((output.map.get('d') as Date).getTime()).toBe(date.getTime());
       expect(output.map.get(2n)).toEqual([1, 2]);
-      expect(output.set instanceof Set).toBe(true);
+      expect(output.set).toBeInstanceOf(Set);
       expect([...output.set]).toEqual([1, 'two', null, 3n]);
-      expect(output.bytes instanceof Uint16Array).toBe(true);
+      expect(output.bytes).toBeInstanceOf(Uint16Array);
       expect([...output.bytes]).toEqual([1, 258, 65535]);
-      expect(output.float instanceof Float64Array).toBe(true);
+      expect(output.float).toBeInstanceOf(Float64Array);
       expect(Object.is(output.float[1], -0)).toBe(true);
       expect(output.float[0]).toBe(Math.PI);
-      expect(output.big instanceof BigInt64Array).toBe(true);
+      expect(output.big).toBeInstanceOf(BigInt64Array);
       expect(output.big[0]).toBe(-9223372036854775808n);
       expect(output.big[1]).toBe(9223372036854775807n);
     });
@@ -175,7 +175,7 @@ describe('binary object codec', () => {
       expect(Object.getPrototypeOf(output)).toBe(Object.prototype);
     });
     it('keeps decoded rows safe from prototype pollution', () => {
-      // Simple many frame: header [I32]["__proto__"][0][0], count 1, int32 value 3.
+      // Fast many frame: header [I32]["__proto__"][0][0], count 1, int32 value 3.
       const frame = new Uint8Array([
         2, 0x5f, 0x5f, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x5f, 0x5f, 0, 0,
         1, 0, 0, 0,
@@ -196,7 +196,7 @@ describe('binary object codec', () => {
   });
 
   describe('Phase 3 extensions', () => {
-    it('rejects omitFieldNames because the simple format always carries field names', () => {
+    it('rejects omitFieldNames because the field-header format always carries field names', () => {
       const input: User = { id: 42, name: 'Alice', active: true };
       expect(() => encode(input, { omitFieldNames: true })).toThrowError(/not supported/);
     });
@@ -211,7 +211,7 @@ describe('binary object codec', () => {
       }));
       const bytes = encodeMany(rows, { mode: 'columns' });
       const out = decodeMany(bytes);
-      expect(out.length).toBe(rows.length);
+      expect(out).toHaveSize(rows.length);
       for (let i = 0; i < rows.length; i++) {
         expect(out[i]!.id).toBe(rows[i]!.id);
         expect(out[i]!.flag).toBe(rows[i]!.flag);
@@ -226,7 +226,7 @@ describe('binary object codec', () => {
       const samples = Array.from({ length: 32 }, (_, i) => (i === 5 ? NaN : i === 6 ? -Infinity : Math.sin(i * 0.25)));
       const out = decode<{ samples: number[] }>(encode({ samples }));
       expect(Array.isArray(out.samples)).toBe(true);
-      expect(out.samples.length).toBe(samples.length);
+      expect(out.samples).toHaveSize(samples.length);
       for (let i = 0; i < samples.length; i++) {
         if (Number.isNaN(samples[i])) expect(Number.isNaN(out.samples[i])).toBe(true);
         else expect(out.samples[i]).toBe(samples[i]);

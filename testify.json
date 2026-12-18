@@ -1,6 +1,6 @@
 {
   "srcDirs": ["src"],
-  "testDirs": ["test"],
+  "testDirs": ["tests"],
   "exclude": ["**/node_modules/**"],
   "preserveOutputs": false,
   "outDir": "dist/.testify-out",
