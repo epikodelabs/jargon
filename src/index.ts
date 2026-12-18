@@ -1,6 +1,6 @@
 import { BinaryCodecError } from './errors.js';
 import { defaultDecodeLimits, validateDecodeLimits, type DecodeLimits } from './reader.js';
-import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from './codec.js';
+import { decodeFast, decodeFastMany, encodeFast, encodeFastMany } from './codec.js';
 import { Writer } from './writer.js';
 
 export { BinaryCodecError, type DecodeLimits, defaultDecodeLimits };
@@ -12,7 +12,7 @@ export interface EncodeManyOptions<T extends object> extends EncodeOptions<T> { 
 
 function validateEncodeOptions(options?: EncodeOptions<object>): void {
   if (options?.omitFieldNames === true) {
-    throw new BinaryCodecError('omitFieldNames is not supported by the simple format');
+    throw new BinaryCodecError('omitFieldNames is not supported by the field-header format');
   }
 }
 
@@ -60,7 +60,7 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
     return count;
   }
 
-  function scanHeader(): number[] {
+  function scanHeader(): number[] { // NOSONAR: scanner state machine
     const types: number[] = [];
     for (;;) {
       need(1);
@@ -83,7 +83,7 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
     return types;
   }
 
-  function scanValue(type: number, depth: number): void {
+  function scanValue(type: number, depth: number): void { // NOSONAR: scanner type dispatch
     if (type === T_BOOL) { need(1); pos += 1; return; }
     if (type === T_I32) { need(4); pos += 4; return; }
     if (type === T_F64) { need(8); pos += 8; return; }
@@ -174,7 +174,7 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
   function scanObject(depth: number): void {
     if (depth > l.maxDepth) throw new BinaryCodecError('Maximum depth exceeded (maxDepth)');
     const types = scanHeader();
-    for (let i = 0; i < types.length; i++) scanValue(types[i]!, depth + 1);
+    for (const type of types) scanValue(type, depth + 1);
   }
 
   function scanPrimitiveArray(type: number, count: number): void {
@@ -195,7 +195,7 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
     throw new BinaryCodecError(`Unknown primitive array type: ${type}`);
   }
 
-  function scanArray(depth: number): void {
+  function scanArray(depth: number): void { // NOSONAR: scanner state machine
     if (depth > l.maxDepth) throw new BinaryCodecError('Maximum depth exceeded (maxDepth)');
     need(1);
     const kind = u8[pos++]!;
@@ -211,7 +211,7 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
       const types = scanHeader();
       const count = readCount();
       for (let r = 0; r < count; r++) {
-        for (let i = 0; i < types.length; i++) scanValue(types[i]!, depth + 1);
+        for (const type of types) scanValue(type, depth + 1);
       }
       return;
     }
@@ -237,7 +237,7 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
     const types = scanHeader();
     const count = readCount();
     for (let r = 0; r < count; r++) {
-      for (let i = 0; i < types.length; i++) scanValue(types[i]!, 1);
+      for (const type of types) scanValue(type, 1);
     }
   } else {
     scanObject(0);
@@ -252,7 +252,7 @@ function asRecord(value: object): Record<string, unknown> {
 /** Encodes a single object into a caller-owned Writer and returns a zero-copy view. */
 export function encodeTo<T extends object>(value: T, writer: Writer, options?: EncodeOptions<T>): Uint8Array {
   validateEncodeOptions(options);
-  writer.bytes(encodeSimple(asRecord(value)));
+  writer.bytes(encodeFast(asRecord(value)));
   return writer.writtenBytes();
 }
 
@@ -278,19 +278,19 @@ function copyToSlab(view: Uint8Array): Uint8Array {
   return slab.subarray(start, start + len);
 }
 
-/** Encodes a single object with the simple field-header format into an independent Uint8Array view. */
+/** Encodes a single object with the field-header format into an independent Uint8Array view. */
 export function encode<T extends object>(value: T, options?: EncodeOptions<T>): Uint8Array {
   validateEncodeOptions(options);
-  return copyToSlab(encodeSimple(asRecord(value)));
+  return copyToSlab(encodeFast(asRecord(value)));
 }
 
-/** Decodes a single object from the simple field-header format. */
+/** Decodes a single object from the field-header format. */
 export function decode<T extends object = Record<string, unknown>>(
   input: ArrayBuffer | Uint8Array,
   options?: { limits?: Partial<DecodeLimits> },
 ): T {
   if (options?.limits !== undefined) applyDecodeLimits(input, options.limits, false);
-  return decodeSimple(input) as T;
+  return decodeFast(input) as T;
 }
 
 /** Encodes a collection into a caller-owned Writer and returns a zero-copy view. */
@@ -300,27 +300,27 @@ export function encodeManyTo<T extends object>(
   options?: EncodeManyOptions<T>,
 ): Uint8Array {
   validateManyOptions(options);
-  writer.bytes(encodeSimpleMany(values as readonly Record<string, unknown>[]));
+  writer.bytes(encodeFastMany(values as readonly Record<string, unknown>[]));
   return writer.writtenBytes();
 }
 
-/** Encodes a collection with the simple field-header format into an exact-sized ArrayBuffer. */
+/** Encodes a collection with the field-header format into an exact-sized ArrayBuffer. */
 export function encodeMany<T extends object>(values: readonly T[], options?: EncodeManyOptions<T>): ArrayBuffer {
   validateManyOptions(options);
-  const copy = encodeSimpleMany(values as readonly Record<string, unknown>[]).slice();
+  const copy = encodeFastMany(values as readonly Record<string, unknown>[]).slice();
   return copy.buffer as ArrayBuffer;
 }
 
-/** Decodes a collection from the simple field-header format. */
+/** Decodes a collection from the field-header format. */
 export function decodeMany<T extends object = Record<string, unknown>>(
   input: ArrayBuffer | Uint8Array,
   options: { limits?: Partial<DecodeLimits> } = {},
 ): T[] {
   if (options.limits !== undefined) applyDecodeLimits(input, options.limits, true);
-  return decodeSimpleMany(input) as T[];
+  return decodeFastMany(input) as T[];
 }
 
 // Low-level primitives are public for protocol-specific encoders and benchmarks.
 export { Writer } from './writer.js';
 export { Reader } from './reader.js';
-export { encodeSimple, decodeSimple, encodeSimpleMany, decodeSimpleMany } from './codec.js';
+export { encodeFast, decodeFast, encodeFastMany, decodeFastMany } from './codec.js';
