@@ -8,7 +8,7 @@
 //   3. encode/decode recursion is depth-capped (RangeError instead of stack overflow)
 //   4. reentrant encoding from getters is isolated from the outer encode state
 
-import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from '../src/codec.js';
+import { decodeFast, decodeFastMany, encodeFast, encodeFastMany } from '../src/codec.js';
 import { decode, decodeMany, encode, encodeMany } from '../src/index.js';
 
 function withProtoPollution<T>(key: string, value: unknown, fn: () => T): T {
@@ -24,9 +24,9 @@ function withProtoPollution<T>(key: string, value: unknown, fn: () => T): T {
 
 describe('compiled encoder pollution safety', () => {
   it('does not embed inherited values when pollution fills a missing trailing field', () => {
-    encodeSimple({ a: 1, b: 2 });
-    encodeSimple({ a: 3, b: 4 }); // shape compiled at uses >= 2
-    const decoded = withProtoPollution('b', 99, () => decodeSimple(encodeSimple({ a: 5 })));
+    encodeFast({ a: 1, b: 2 });
+    encodeFast({ a: 3, b: 4 }); // shape compiled at uses >= 2
+    const decoded = withProtoPollution('b', 99, () => decodeFast(encodeFast({ a: 5 })));
     expect(Object.hasOwn(decoded, 'b')).toBe(false);
     expect(decoded.a).toBe(5);
     expect(Object.keys(decoded)).toEqual(['a']);
@@ -34,47 +34,47 @@ describe('compiled encoder pollution safety', () => {
 
   it('does not embed inherited values in nested objects on the compiled path', () => {
     const warm = { n: { a: 1, b: 2 } };
-    encodeSimple(warm);
-    encodeSimple(warm);
-    const decoded = withProtoPollution('b', 99, () => decodeSimple(encodeSimple({ n: { a: 7 } })));
+    encodeFast(warm);
+    encodeFast(warm);
+    const decoded = withProtoPollution('b', 99, () => decodeFast(encodeFast({ n: { a: 7 } })));
     expect(Object.hasOwn(decoded.n as Record<string, unknown>, 'b')).toBe(false);
     expect((decoded.n as Record<string, unknown>).a).toBe(7);
   });
 
   it('does not embed inherited values in collection rows on the compiled path', () => {
     const rows = [{ a: 1, b: 2 }, { a: 3, b: 4 }];
-    encodeSimpleMany(rows);
-    encodeSimpleMany(rows);
-    const decoded = withProtoPollution('b', 99, () => decodeSimpleMany(encodeSimpleMany([{ a: 5 }])));
-    expect(decoded.length).toBe(1);
+    encodeFastMany(rows);
+    encodeFastMany(rows);
+    const decoded = withProtoPollution('b', 99, () => decodeFastMany(encodeFastMany([{ a: 5 }])));
+    expect(decoded).toHaveSize(1);
     expect(Object.hasOwn(decoded[0]!, 'b')).toBe(false);
     expect(decoded[0]!.a).toBe(5);
   });
 
-  it('does not embed inherited properties from custom prototypes on compiled encodeSimple', () => {
-    encodeSimple({ a: 1, b: 2 });
-    encodeSimple({ a: 3, b: 4 });
+  it('does not embed inherited properties from custom prototypes on compiled encodeFast', () => {
+    encodeFast({ a: 1, b: 2 });
+    encodeFast({ a: 3, b: 4 });
     const custom = Object.create({ b: 99 }) as Record<string, unknown>;
     custom.a = 5;
-    const decoded = decodeSimple(encodeSimple(custom));
+    const decoded = decodeFast(encodeFast(custom));
     expect(Object.keys(decoded)).toEqual(['a']);
     expect(decoded.a).toBe(5);
   });
 
   it('does not embed inherited properties from custom prototypes in flat or composite collections', () => {
-    encodeSimpleMany([{ a: 1, b: 2 }, { a: 3, b: 4 }]);
-    encodeSimpleMany([{ a: 5, b: 6 }, { a: 7, b: 8 }]);
+    encodeFastMany([{ a: 1, b: 2 }, { a: 3, b: 4 }]);
+    encodeFastMany([{ a: 5, b: 6 }, { a: 7, b: 8 }]);
     const custom = Object.create({ b: 99 }) as Record<string, unknown>;
     custom.a = 5;
-    const flatDecoded = decodeSimpleMany(encodeSimpleMany([custom]));
+    const flatDecoded = decodeFastMany(encodeFastMany([custom]));
     expect(flatDecoded).toEqual([{ a: 5 }]);
 
     const compRows = [{ a: 1, tags: ['x'] }, { a: 2, tags: ['y'] }];
-    encodeSimpleMany(compRows);
-    encodeSimpleMany(compRows);
+    encodeFastMany(compRows);
+    encodeFastMany(compRows);
     const compCustom = Object.create({ tags: ['leaked'] }) as Record<string, unknown>;
     compCustom.a = 9;
-    const compDecoded = decodeSimpleMany(encodeSimpleMany([compCustom]));
+    const compDecoded = decodeFastMany(encodeFastMany([compCustom]));
     expect(compDecoded).toEqual([{ a: 9 }]);
   });
 });
@@ -91,13 +91,13 @@ describe('value stability between field scan and write', () => {
     // property twice; the write must refuse to emit a mismatched frame.
     const holder = Object.create({ marker: true }) as Record<string, unknown>;
     holder.gg = obj;
-    expect(() => encodeSimple(holder)).toThrowError(/changed between field scan and write/);
+    expect(() => encodeFast(holder)).toThrowError(/changed between field scan and write/);
   });
 
   it('encodes getters whose value is stable across reads', () => {
     const obj: Record<string, unknown> = {};
     Object.defineProperty(obj, 'st', { get: () => 42, enumerable: true, configurable: true });
-    const decoded = decodeSimple(encodeSimple(obj));
+    const decoded = decodeFast(encodeFast(obj));
     expect(decoded.st).toBe(42);
   });
 });
@@ -110,11 +110,11 @@ describe('encode/decode depth caps', () => {
   };
 
   it('rejects encoding beyond the depth cap with a clean RangeError', () => {
-    expect(() => encodeSimple({ a: buildDeep(600) })).toThrowError(/Maximum encode depth exceeded/);
+    expect(() => encodeFast({ a: buildDeep(600) })).toThrowError(/Maximum encode depth exceeded/);
   });
 
   it('still encodes and decodes payloads within the cap', () => {
-    const decoded = decodeSimple(encodeSimple({ a: buildDeep(400) })) as { a: unknown[] };
+    const decoded = decodeFast(encodeFast({ a: buildDeep(400) })) as { a: unknown[] };
     let node: unknown = decoded.a;
     for (let i = 0; i <= 400; i++) node = (node as unknown[])[0]!;
     expect(node).toBe(1);
@@ -129,7 +129,7 @@ describe('encode/decode depth caps', () => {
     for (let i = 0; i < 599; i++) levels.push(0, 1, 0, 0, 0, 6);
     const inner = [3, 2, 1, 0, 0, 0, 1, 0, 0, 0];
     const frame = new Uint8Array([...header, ...levels, ...inner]);
-    expect(() => decodeSimple(frame)).toThrowError(/Maximum decode depth exceeded/);
+    expect(() => decodeFast(frame)).toThrowError(/Maximum decode depth exceeded/);
   });
 
   it('decodes hand-built frames within the cap', () => {
@@ -138,7 +138,7 @@ describe('encode/decode depth caps', () => {
     for (let i = 0; i < 399; i++) levels.push(0, 1, 0, 0, 0, 6);
     const inner = [3, 2, 1, 0, 0, 0, 1, 0, 0, 0];
     const frame = new Uint8Array([...header, ...levels, ...inner]);
-    const decoded = decodeSimple(frame) as { a: unknown[] };
+    const decoded = decodeFast(frame) as { a: unknown[] };
     let node: unknown = decoded.a;
     for (let i = 0; i < 400; i++) node = (node as unknown[])[0]!;
     expect(node).toBe(1);
@@ -151,79 +151,79 @@ describe('truncated array count bounds guards', () => {
     const kind0 = new Uint8Array([0, 0xfe, 0, 0x40, 0x42, 0x0f, 0x00]);
     const kind1 = new Uint8Array([0, 0xfe, 1, 2, 97, 0, 0, 0x40, 0x42, 0x0f, 0x00]);
     const kind2 = new Uint8Array([0, 0xfe, 2, 0x40, 0x42, 0x0f, 0x00]);
-    expect(() => decodeSimpleMany(kind0)).toThrowError(/exceeds remaining input/i);
-    expect(() => decodeSimpleMany(kind1)).toThrowError(/exceeds remaining input/i);
-    expect(() => decodeSimpleMany(kind2)).toThrowError(/exceeds remaining input/i);
+    expect(() => decodeFastMany(kind0)).toThrowError(/exceeds remaining input/i);
+    expect(() => decodeFastMany(kind1)).toThrowError(/exceeds remaining input/i);
+    expect(() => decodeFastMany(kind2)).toThrowError(/exceeds remaining input/i);
   });
 
   it('rejects zero-field and primitive-string zero-byte amplification frames', () => {
     // Flat homogeneous zero-field frame: empty header + count=1_000_000, no row bytes.
-    expect(() => decodeSimpleMany(new Uint8Array([0, 0x40, 0x42, 0x0f, 0x00])))
+    expect(() => decodeFastMany(new Uint8Array([0, 0x40, 0x42, 0x0f, 0x00])))
       .toThrowError(/exceeds remaining input/i);
     // Kind 1 homogeneous zero-field array: empty header + count=1_000_000, no row bytes.
-    expect(() => decodeSimpleMany(new Uint8Array([0, 0xfe, 1, 0, 0x40, 0x42, 0x0f, 0x00])))
+    expect(() => decodeFastMany(new Uint8Array([0, 0xfe, 1, 0, 0x40, 0x42, 0x0f, 0x00])))
       .toThrowError(/exceeds remaining input/i);
     // Kind 3 primitive string array claiming 1_000_000 strings with no string bytes.
-    expect(() => decodeSimpleMany(new Uint8Array([0, 0xfe, 3, 4, 0x40, 0x42, 0x0f, 0x00])))
+    expect(() => decodeFastMany(new Uint8Array([0, 0xfe, 3, 4, 0x40, 0x42, 0x0f, 0x00])))
       .toThrowError(/Truncated|remaining input/i);
   });
 
   it('round-trips zero-field collections using one wire byte per row', () => {
     const rows = [{}, {}, {}];
-    const frame = encodeSimpleMany(rows);
+    const frame = encodeFastMany(rows);
     expect(frame.byteLength).toBe(10); // prefix 2 + kind 1 + count 4 + 3 headers
-    expect(decodeSimpleMany(frame)).toEqual(rows);
-    expect(decodeSimple(encodeSimple({ rows: [{}, {}] }))).toEqual({ rows: [{}, {}] });
+    expect(decodeFastMany(frame)).toEqual(rows);
+    expect(decodeFast(encodeFast({ rows: [{}, {}] }))).toEqual({ rows: [{}, {}] });
   });
 
   it('rejects truncated trailing composite collection row cleanly', () => {
     const rows = [{ a: 1, tags: ['x', 'y'] }, { a: 2, tags: ['z'] }];
-    const full = encodeSimpleMany(rows).slice();
+    const full = encodeFastMany(rows).slice();
     // Warm up compiled composite decoder (uses >= 2)
-    decodeSimpleMany(full);
-    decodeSimpleMany(full);
+    decodeFastMany(full);
+    decodeFastMany(full);
     const truncated = full.subarray(0, full.byteLength - 2);
-    expect(() => decodeSimpleMany(truncated)).toThrow();
+    expect(() => decodeFastMany(truncated)).toThrow();
   });
 });
 
 describe('reentrant encoding from getters', () => {
-  it('isolates reentrant encodeSimple calls from the outer encode state', () => {
+  it('isolates reentrant encodeFast calls from the outer encode state', () => {
     const inner = { name: 'inner', values: [1, 2, 3] };
     let innerBytes = new Uint8Array(0);
     const outer: Record<string, unknown> = {};
     Object.defineProperty(outer, 'first', {
       enumerable: true, configurable: true,
-      get() { innerBytes = encodeSimple(inner).slice(); return 'outer'; },
+      get() { innerBytes = encodeFast(inner).slice(); return 'outer'; },
     });
     outer.second = 42;
-    expect(decodeSimple(encodeSimple(outer))).toEqual({ first: 'outer', second: 42 });
-    expect(decodeSimple(innerBytes)).toEqual(inner);
+    expect(decodeFast(encodeFast(outer))).toEqual({ first: 'outer', second: 42 });
+    expect(decodeFast(innerBytes)).toEqual(inner);
     // Second call exercises the cached/compiled path for the same shape.
-    expect(decodeSimple(encodeSimple(outer))).toEqual({ first: 'outer', second: 42 });
+    expect(decodeFast(encodeFast(outer))).toEqual({ first: 'outer', second: 42 });
   });
 
-  it('isolates reentrant encodeSimpleMany calls from nested getters', () => {
+  it('isolates reentrant encodeFastMany calls from nested getters', () => {
     const inner = { nested: 'ok' };
     let innerBytes = new Uint8Array(0);
     const row: Record<string, unknown> = {};
     Object.defineProperty(row, 'id', {
       enumerable: true, configurable: true,
-      get() { innerBytes = encodeSimple(inner).slice(); return 7; },
+      get() { innerBytes = encodeFast(inner).slice(); return 7; },
     });
     row.name = 'x';
-    expect(decodeSimpleMany(encodeSimpleMany([row]))).toEqual([{ id: 7, name: 'x' }]);
-    expect(decodeSimple(innerBytes)).toEqual(inner);
+    expect(decodeFastMany(encodeFastMany([row]))).toEqual([{ id: 7, name: 'x' }]);
+    expect(decodeFast(innerBytes)).toEqual(inner);
 
     let nestedMany = new Uint8Array(0);
     const holder: Record<string, unknown> = {};
     Object.defineProperty(holder, 'tick', {
       enumerable: true, configurable: true,
-      get() { nestedMany = encodeSimpleMany([{ z: 1 }, { z: 2 }]).slice(); return true; },
+      get() { nestedMany = encodeFastMany([{ z: 1 }, { z: 2 }]).slice(); return true; },
     });
     holder.after = 'done';
-    expect(decodeSimple(encodeSimple(holder))).toEqual({ tick: true, after: 'done' });
-    expect(decodeSimpleMany(nestedMany)).toEqual([{ z: 1 }, { z: 2 }]);
+    expect(decodeFast(encodeFast(holder))).toEqual({ tick: true, after: 'done' });
+    expect(decodeFastMany(nestedMany)).toEqual([{ z: 1 }, { z: 2 }]);
   });
 });
 
@@ -238,8 +238,8 @@ describe('getter mutation behavior', () => {
       value.second = 'initial';
       return value;
     };
-    expect(decodeSimple(encodeSimple(make()))).toEqual({ first: 1, second: 'changed' });
-    expect(decodeSimple(encodeSimple(make()))).toEqual({ first: 1, second: 'changed' });
+    expect(decodeFast(encodeFast(make()))).toEqual({ first: 1, second: 'changed' });
+    expect(decodeFast(encodeFast(make()))).toEqual({ first: 1, second: 'changed' });
   });
 
   it('rejects prototype mutation driven by a getter', () => {
@@ -249,32 +249,32 @@ describe('getter mutation behavior', () => {
       get() { Object.setPrototypeOf(value, { leaked: 'no' }); return 1; },
     });
     value.b = 2;
-    expect(() => encodeSimple(value)).toThrowError(/prototype changed/i);
+    expect(() => encodeFast(value)).toThrowError(/prototype changed/i);
   });
 });
 
 describe('canonical boolean decoding', () => {
   it('rejects non-canonical scalar booleans on the cold and compiled paths', () => {
     const valid = new Uint8Array([1, 98, 0, 0, 1]); // header: bool b, payload true
-    decodeSimple(valid);
-    decodeSimple(valid);
-    expect(() => decodeSimple(new Uint8Array([1, 98, 0, 0, 2]))).toThrowError(/boolean/i);
+    decodeFast(valid);
+    decodeFast(valid);
+    expect(() => decodeFast(new Uint8Array([1, 98, 0, 0, 2]))).toThrowError(/boolean/i);
   });
 
   it('rejects non-canonical booleans in homogeneous rows and primitive arrays', () => {
-    const many = Uint8Array.from(encodeSimpleMany([{ b: true }, { b: false }]));
-    decodeSimpleMany(many);
-    decodeSimpleMany(many);
+    const many = Uint8Array.from(encodeFastMany([{ b: true }, { b: false }]));
+    decodeFastMany(many);
+    decodeFastMany(many);
     const badMany = many.slice();
     badMany[badMany.byteLength - 1] = 2;
-    expect(() => decodeSimpleMany(badMany)).toThrowError(/boolean/i);
+    expect(() => decodeFastMany(badMany)).toThrowError(/boolean/i);
 
-    const obj = Uint8Array.from(encodeSimple({ flags: [true, false] }));
-    decodeSimple(obj);
-    decodeSimple(obj);
+    const obj = Uint8Array.from(encodeFast({ flags: [true, false] }));
+    decodeFast(obj);
+    decodeFast(obj);
     const badObj = obj.slice();
     badObj[badObj.byteLength - 1] = 2;
-    expect(() => decodeSimple(badObj)).toThrowError(/boolean/i);
+    expect(() => decodeFast(badObj)).toThrowError(/boolean/i);
   });
 });
 
@@ -310,14 +310,14 @@ describe('decoder support for extended values with limits', () => {
     expect(out.nested[2]).toBe(2n ** 200n);
     expect(out.nested[3]).toBe(Symbol.for('nested'));
     expect((out.nested[4] as symbol).description).toBe('limited-local');
-    expect(out.date instanceof Date).toBe(true);
+    expect(out.date).toBeInstanceOf(Date);
     expect(out.date.getTime()).toBe(value.date.getTime());
-    expect(out.map instanceof Map).toBe(true);
+    expect(out.map).toBeInstanceOf(Map);
     expect(out.map.get('a')).toBe(1n);
     expect((out.map.get(2) as Date).getTime()).toBe(0);
-    expect(out.set instanceof Set).toBe(true);
+    expect(out.set).toBeInstanceOf(Set);
     expect(out.set.size).toBe(3);
-    expect(out.typed instanceof Uint16Array).toBe(true);
+    expect(out.typed).toBeInstanceOf(Uint16Array);
     expect([...out.typed]).toEqual([1, 65535]);
 
     expect(() => decode(new Uint8Array([9, 98, 0, 0, 2, 1, 0, 1]), { limits: {} }))
@@ -357,12 +357,12 @@ describe('wide and deep nesting', () => {
   it('accepts 4096 fields including nested objects and rejects wider objects', () => {
     const wide: Record<string, number> = {};
     for (let i = 0; i < 4096; i++) wide[`k${i}`] = i;
-    const decoded = decodeSimple(encodeSimple(wide));
-    expect(Object.keys(decoded).length).toBe(4096);
-    const nested = decodeSimple(encodeSimple({ inner: wide })) as { inner: Record<string, number> };
-    expect(Object.keys(nested.inner).length).toBe(4096);
+    const decoded = decodeFast(encodeFast(wide));
+    expect(Object.keys(decoded)).toHaveSize(4096);
+    const nested = decodeFast(encodeFast({ inner: wide })) as { inner: Record<string, number> };
+    expect(Object.keys(nested.inner)).toHaveSize(4096);
     const tooWide = { ...wide, extra: 1 };
-    expect(() => encodeSimple(tooWide)).toThrowError(/maxFields/);
+    expect(() => encodeFast(tooWide)).toThrowError(/maxFields/);
   });
 
   it('round-trips alternating object/array nesting within the cap and rejects beyond it', () => {
@@ -371,10 +371,10 @@ describe('wide and deep nesting', () => {
       for (let i = levels - 1; i >= 0; i--) value = i % 2 === 0 ? { v: value } : [value];
       return value;
     };
-    const decoded = decodeSimple(encodeSimple({ root: buildAlternating(300) })) as { root: unknown };
+    const decoded = decodeFast(encodeFast({ root: buildAlternating(300) })) as { root: unknown };
     let node: unknown = decoded.root;
     for (let i = 0; i < 300; i++) node = Array.isArray(node) ? node[0] : (node as { v: unknown }).v;
     expect(node).toBe(1);
-    expect(() => encodeSimple({ root: buildAlternating(600) })).toThrowError(/Maximum encode depth exceeded/);
+    expect(() => encodeFast({ root: buildAlternating(600) })).toThrowError(/Maximum encode depth exceeded/);
   });
 });

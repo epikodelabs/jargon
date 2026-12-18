@@ -1,6 +1,6 @@
 /// <reference types="jasmine" />
 
-import { decodeSimple, decodeSimpleMany, encodeSimple, encodeSimpleMany } from '../src/codec.js';
+import { decodeFast, decodeFastMany, encodeFast, encodeFastMany } from '../src/codec.js';
 
 describe('codec.ts stress benchmarks (informational)', () => {
   it('stress benchmarks all codec.ts methods with stable medians (informational)', async () => {
@@ -174,42 +174,42 @@ describe('codec.ts stress benchmarks (informational)', () => {
     ];
 
     for (const { name, sample } of singleCases) {
-      const encoded = encodeSimple(sample).slice();
-      expect(decodeSimple(encoded)).toEqual(sample);
-      record('encodeSimple', name, 1, encoded.byteLength, () => encodeSimple(sample));
-      record('decodeSimple', name, 1, encoded.byteLength, () => decodeSimple(encoded));
+      const encoded = encodeFast(sample).slice();
+      expect(decodeFast(encoded)).toEqual(sample);
+      record('encodeFast', name, 1, encoded.byteLength, () => encodeFast(sample));
+      record('decodeFast', name, 1, encoded.byteLength, () => decodeFast(encoded));
     }
 
     {
       const sample = makeFlat('mixed', 6, 1);
-      const encoded = encodeSimple(sample).slice();
+      const encoded = encodeFast(sample).slice();
       const arrayBuffer = new ArrayBuffer(encoded.byteLength);
       new Uint8Array(arrayBuffer).set(encoded);
-      expect(decodeSimple(arrayBuffer)).toEqual(sample);
-      record('decodeSimple', 'flat mixed 6 fields [ArrayBuffer]', 1, encoded.byteLength, () => decodeSimple(arrayBuffer));
+      expect(decodeFast(arrayBuffer)).toEqual(sample);
+      record('decodeFast', 'flat mixed 6 fields [ArrayBuffer]', 1, encoded.byteLength, () => decodeFast(arrayBuffer));
 
       const padded = new Uint8Array(encoded.byteLength + 16);
       padded.set(encoded, 8);
       const offsetView = padded.subarray(8, 8 + encoded.byteLength);
-      expect(decodeSimple(offsetView)).toEqual(sample);
-      record('decodeSimple', 'flat mixed 6 fields [offset view]', 1, encoded.byteLength, () => decodeSimple(offsetView));
+      expect(decodeFast(offsetView)).toEqual(sample);
+      record('decodeFast', 'flat mixed 6 fields [offset view]', 1, encoded.byteLength, () => decodeFast(offsetView));
     }
 
     {
       const churnA: Record<string, unknown> = { a: 1, b: 'x', c: true, d: 2.5, e: 4, f: 'y' };
       const churnB: Record<string, unknown> = { a: 'text', b: 2, c: 3.5, d: true, e: 'z', f: 6 };
-      const frameA = encodeSimple(churnA).slice();
-      const frameB = encodeSimple(churnB).slice();
-      expect(decodeSimple(frameA)).toEqual(churnA);
-      expect(decodeSimple(frameB)).toEqual(churnB);
+      const frameA = encodeFast(churnA).slice();
+      const frameB = encodeFast(churnB).slice();
+      expect(decodeFast(frameA)).toEqual(churnA);
+      expect(decodeFast(frameB)).toEqual(churnB);
       const totalBytes = frameA.byteLength + frameB.byteLength;
-      record('encodeSimple', 'alternating types (2 shapes/op)', 2, totalBytes, () => {
-        encodeSimple(churnA);
-        return encodeSimple(churnB);
+      record('encodeFast', 'alternating types (2 shapes/op)', 2, totalBytes, () => {
+        encodeFast(churnA);
+        return encodeFast(churnB);
       });
-      record('decodeSimple', 'alternating types (2 shapes/op)', 2, totalBytes, () => {
-        decodeSimple(frameA);
-        return decodeSimple(frameB);
+      record('decodeFast', 'alternating types (2 shapes/op)', 2, totalBytes, () => {
+        decodeFast(frameA);
+        return decodeFast(frameB);
       });
     }
 
@@ -251,52 +251,33 @@ describe('codec.ts stress benchmarks (informational)', () => {
     ];
 
     for (const { name, rows } of manyCases) {
-      const frame = encodeSimpleMany(rows).slice();
-      expect(decodeSimpleMany(frame)).toEqual(rows);
+      const frame = encodeFastMany(rows).slice();
+      expect(decodeFastMany(frame)).toEqual(rows);
       const items = rows.length > 0 ? rows.length : 1;
-      record('encodeSimpleMany', name, items, frame.byteLength, () => encodeSimpleMany(rows));
-      record('decodeSimpleMany', name, items, frame.byteLength, () => decodeSimpleMany(frame));
+      record('encodeFastMany', name, items, frame.byteLength, () => encodeFastMany(rows));
+      record('decodeFastMany', name, items, frame.byteLength, () => decodeFastMany(frame));
     }
 
     {
-      const frame = encodeSimpleMany(mixed1000Rows).slice();
+      const frame = encodeFastMany(mixed1000Rows).slice();
       const padded = new Uint8Array(frame.byteLength + 16);
       padded.set(frame, 8);
       const offsetView = padded.subarray(8, 8 + frame.byteLength);
-      expect(decodeSimpleMany(offsetView)).toEqual(mixed1000Rows);
-      record('decodeSimpleMany', 'mixed 1000 rows x 6 fields [offset view]', 1000, frame.byteLength,
-        () => decodeSimpleMany(offsetView));
+      expect(decodeFastMany(offsetView)).toEqual(mixed1000Rows);
+      record('decodeFastMany', 'mixed 1000 rows x 6 fields [offset view]', 1000, frame.byteLength,
+        () => decodeFastMany(offsetView));
 
       const smallRows = makeRows('mixed', 6, 10);
-      const smallFrame = encodeSimpleMany(smallRows).slice();
+      const smallFrame = encodeFastMany(smallRows).slice();
       const arrayBuffer = new ArrayBuffer(smallFrame.byteLength);
       new Uint8Array(arrayBuffer).set(smallFrame);
-      expect(decodeSimpleMany(arrayBuffer)).toEqual(smallRows);
-      record('decodeSimpleMany', 'small mixed (10 rows x 6 fields) [ArrayBuffer]', 10, smallFrame.byteLength,
-        () => decodeSimpleMany(arrayBuffer));
+      expect(decodeFastMany(arrayBuffer)).toEqual(smallRows);
+      record('decodeFastMany', 'small mixed (10 rows x 6 fields) [ArrayBuffer]', 10, smallFrame.byteLength,
+        () => decodeFastMany(arrayBuffer));
     }
 
     expect(results.length).toBeGreaterThan(60);
     expect(sink).toBeDefined();
     console.table(results);
-
-    const proc = (globalThis as { process?: { version?: string; platform?: string; arch?: string } }).process;
-    const report = {
-      generatedAt: new Date().toISOString(),
-      runtime: {
-        node: proc?.version ?? 'unknown',
-        platform: proc?.platform ?? 'unknown',
-        arch: proc?.arch ?? 'unknown',
-      },
-      config: { rounds: ROUNDS, targetMs: TARGET_MS, warmupMs: WARMUP_MS, maxIterations: MAX_ITERATIONS },
-      results,
-    };
-    const fsSpecifier: string = 'node:fs';
-    const { appendFileSync } = await import(fsSpecifier) as {
-      appendFileSync: (path: string, data: string) => void;
-    };
-    const logPath = 'simple.stress.log';
-    appendFileSync(logPath, `${JSON.stringify(report)}\n`);
-    console.log(`Appended stress benchmark results to ${logPath}`);
   }, 120_000);
 });

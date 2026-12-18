@@ -2,4 +2,3 @@ node_modules/
 dist/
 coverage/
 testify.log
-simple.stress.log
