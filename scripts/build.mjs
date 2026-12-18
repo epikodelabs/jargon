@@ -54,7 +54,7 @@ try {
   const declarations = [
     ...declarationParts,
     '',
-    'export { BinaryCodecError, defaultDecodeLimits, encodeTo, encode, decode, encodeManyTo, encodeMany, decodeMany, Writer, Reader, encodeSimple, decodeSimple, encodeSimpleMany, decodeSimpleMany };',
+    'export { BinaryCodecError, defaultDecodeLimits, encodeTo, encode, decode, encodeManyTo, encodeMany, decodeMany, Writer, Reader, encodeFast, decodeFast, encodeFastMany, decodeFastMany };',
     'export type { DecodeLimits, CollectionMode, EncodeOptions, EncodeManyOptions };',
     '',
   ].join('\n');
