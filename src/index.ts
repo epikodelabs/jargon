@@ -39,6 +39,14 @@ const T_SET = 13;
 const T_TYPED_ARRAY = 14;
 const MAX_TYPE_TAG = T_TYPED_ARRAY;
 const TYPED_ARRAY_WIDTHS = [1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8];
+const WELL_KNOWN_SYMBOL_COUNT = 15;
+
+function typesHavePayload(types: readonly number[]): boolean {
+  for (const type of types) {
+    if (type !== T_NULL && type !== T_UNDEFINED) return true;
+  }
+  return false;
+}
 
 function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<DecodeLimits>, many: boolean): void {
   const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -84,7 +92,12 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
   }
 
   function scanValue(type: number, depth: number): void { // NOSONAR: scanner type dispatch
-    if (type === T_BOOL) { need(1); pos += 1; return; }
+    if (type === T_BOOL) {
+      need(1);
+      if (u8[pos]! > 1) throw new BinaryCodecError('Invalid boolean value');
+      pos += 1;
+      return;
+    }
     if (type === T_I32) { need(4); pos += 4; return; }
     if (type === T_F64) { need(8); pos += 8; return; }
     if (type === T_NULL || type === T_UNDEFINED) return;
@@ -112,6 +125,9 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
       if (n > l.maxStringBytes) throw new BinaryCodecError('String too long (maxStringBytes)');
       need(n);
       if ((kind === 1 && n !== 0) || (kind === 3 && n !== 1)) {
+        throw new BinaryCodecError('Invalid symbol value');
+      }
+      if (kind === 3 && u8[pos]! >= WELL_KNOWN_SYMBOL_COUNT) {
         throw new BinaryCodecError('Invalid symbol value');
       }
       pos += n;
@@ -210,6 +226,9 @@ function applyDecodeLimits(input: ArrayBuffer | Uint8Array, limits: Partial<Deco
     if (kind === 1) {
       const types = scanHeader();
       const count = readCount();
+      if (count > 0 && !typesHavePayload(types)) {
+        throw new BinaryCodecError('Non-empty object array requires a payload-bearing field; collection count exceeds remaining input');
+      }
       for (let r = 0; r < count; r++) {
         for (const type of types) scanValue(type, depth + 1);
       }

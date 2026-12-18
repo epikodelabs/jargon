@@ -58,15 +58,15 @@ const WELL_KNOWN_SYMBOL_NAMES = [
   'replace', 'search', 'species', 'split', 'toPrimitive', 'toStringTag', 'unscopables',
   'dispose', 'asyncDispose',
 ] as const;
-const WELL_KNOWN_SYMBOLS: symbol[] = [];
+const WELL_KNOWN_SYMBOLS: (symbol | undefined)[] = new Array<symbol | undefined>(WELL_KNOWN_SYMBOL_NAMES.length);
 const WELL_KNOWN_SYMBOL_IDS = new Map<symbol, number>();
 {
   const symCtor = Symbol as unknown as Record<string, unknown>;
-  for (const name of WELL_KNOWN_SYMBOL_NAMES) {
-    const sym = symCtor[name];
+  for (let i = 0; i < WELL_KNOWN_SYMBOL_NAMES.length; i++) {
+    const sym = symCtor[WELL_KNOWN_SYMBOL_NAMES[i]!];
     if (typeof sym === 'symbol') {
-      WELL_KNOWN_SYMBOL_IDS.set(sym, WELL_KNOWN_SYMBOLS.length);
-      WELL_KNOWN_SYMBOLS.push(sym);
+      WELL_KNOWN_SYMBOL_IDS.set(sym, i);
+      WELL_KNOWN_SYMBOLS[i] = sym;
     }
   }
 }
@@ -578,13 +578,73 @@ function writeHeaderBytes(dst: Uint8Array, keys: readonly string[], types: Array
   return p;
 }
 
+function hasLoneSurrogateKey(key: string): boolean {
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = i + 1 < key.length ? key.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+        continue;
+      }
+      return true;
+    }
+    if (c >= 0xdc00 && c <= 0xdfff) return true;
+  }
+  return false;
+}
+
+/** Mirrors UTF-8 encoding's lone-surrogate replacement with U+FFFD. */
+function normalizeFieldName(key: string): string {
+  let out: string | null = null;
+  let last = 0;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    let lone = false;
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = i + 1 < key.length ? key.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i++;
+        continue;
+      }
+      lone = true;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      lone = true;
+    }
+    if (lone) {
+      out = (out ?? '') + key.slice(last, i) + '\uFFFD';
+      last = i + 1;
+    }
+  }
+  return out === null ? key : out + key.slice(last);
+}
+
+function assertUniqueNormalizedFieldNames(keys: readonly string[]): void {
+  const seen = new Set<string>();
+  for (const key of keys) {
+    const normalized = normalizeFieldName(key);
+    if (seen.has(normalized)) {
+      throw new TypeError('Duplicate field name after UTF-8 normalization');
+    }
+    seen.add(normalized);
+  }
+}
+
 function buildShape(keys: readonly string[], types: readonly number[], prebuiltHeader?: Uint8Array): Shape {
   if (keys.length > MAX_FIELDS) throw new RangeError('Too many fields (maxFields)');
+  let hasSurrogateKey = false;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    if (key.includes('\0')) throw new TypeError('Field names must not contain NUL');
+    if (!hasSurrogateKey && hasLoneSurrogateKey(key)) hasSurrogateKey = true;
+  }
+  if (hasSurrogateKey) assertUniqueNormalizedFieldNames(keys);
   let composite = false;
   if (prebuiltHeader !== undefined) {
     for (const t of types) {
       if (isCompositeType(t)) { composite = true; break; }
-    }    return {
+    }
+    return {
       keys: [...keys],
       types: [...types],
       header: prebuiltHeader,
@@ -601,7 +661,6 @@ function buildShape(keys: readonly string[], types: readonly number[], prebuiltH
   let worst = 1;
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i]!;
-    if (key.includes('\0')) throw new TypeError('Field names must not contain NUL');
     worst += 2 + key.length * 3;
     const t = types[i]!;
     if (isCompositeType(t)) composite = true;
@@ -848,8 +907,17 @@ function buildFieldCode(keys: readonly string[], types: readonly number[], valid
   state.pos = p;
   if (ne${slot} !== null) {
     const np = getProto(v);
-    if ((np === objProto || np === null) && ne${slot}(v)) {
-      buf = state.buf; dv = state.dv; p = state.pos;
+    if (np === objProto || np === null) {
+      if (ne${slot}(v)) {
+        if (getProto(v) !== np) throw new TypeError('Object prototype changed during encoding');
+        buf = state.buf; dv = state.dv; p = state.pos;
+      } else {
+        if (getProto(v) !== np) throw new TypeError('Object prototype changed during encoding');
+        state.pos = p;
+        writeObjectFast(v);
+        ne${slot} = getLastNestedEnc();
+        buf = state.buf; dv = state.dv; p = state.pos;
+      }
     } else {
       state.pos = p;
       writeObjectFast(v);
@@ -894,9 +962,9 @@ function throwMaxEncodeDepth(): never {
 }
 
 function compileEncoder(shape: Shape, nested = false): GeneratedEncoder | null {
-  const { keys, types, header, composite } = shape;
+  const { keys, types, header } = shape;
   const { code: rawFields, fixedBytes, stringCount, nestedSlots } = buildFieldCode(keys, types, true);
-  const trackDepth = nested && composite;
+  const trackDepth = nested;
   const fields = trackDepth ? rawFields.replaceAll('return false;', 'return (state.depth--, false);') : rawFields;
   const minTotal = header.byteLength + fixedBytes + stringCount * 2;
   const keyCheck = buildKeyCheckCode(keys, '  ', false);
@@ -1219,7 +1287,15 @@ function writeObjectFastInner(value: Record<string, unknown>): void { // NOSONAR
     for (let i = 0; i < NESTED_ENC_SLOTS; i++) {
       const fn = nestedEncSlots[i]!;
       const start = state.pos;
-      if (fn?.(value)) {
+      const savedDepth = state.depth;
+      let matched = false;
+      state.depth = savedDepth - 1;
+      try {
+        matched = fn?.(value) === true;
+      } finally {
+        state.depth = savedDepth;
+      }
+      if (matched) {
         if (Object.getPrototypeOf(value) !== proto) throw new TypeError('Object prototype changed during encoding');
         lastNestedEncoder = fn;
         return;
@@ -1698,6 +1774,7 @@ function encodeFastCore(value: Record<string, unknown>): Uint8Array { // NOSONAR
   let hp = 0;
   let pp = 0;
   let fieldCount = 0;
+  let hasSurrogateKey = false;
   let hash = 0x811c9dc5;
 
   for (const key in value) {
@@ -1769,6 +1846,7 @@ function encodeFastCore(value: Record<string, unknown>): Uint8Array { // NOSONAR
     for (let j = 0; j < kl; j++) {
       const c = key.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
       if (((c - 1) >>> 0) >= 0x7f) {
+        if (!hasSurrogateKey && hasLoneSurrogateKey(key)) hasSurrogateKey = true;
         if (hp + 2 + (kl - j) * 3 > cap) { grow(hp, hp + 2 + (kl - j) * 3); buf = state.buf; cap = buf.byteLength; }
         hp = writeNonAsciiKey(key, j, buf, hp);
         for (let k = j; k < kl; k++) {
@@ -1783,6 +1861,13 @@ function encodeFastCore(value: Record<string, unknown>): Uint8Array { // NOSONAR
     hash = ((hash << 5) - hash + 0xff) | 0; // NOSONAR: 32-bit hash wrap
   }
 
+  if (hasSurrogateKey) {
+    const keys: string[] = [];
+    for (const key in value) {
+      if (Object.hasOwn(value, key)) keys.push(key);
+    }
+    assertUniqueNormalizedFieldNames(keys);
+  }
   if (Object.getPrototypeOf(value) !== proto) throw new TypeError('Object prototype changed during encoding');
   if (hp + 1 + pp > cap) { grow(hp, hp + 1 + pp); buf = state.buf; }
   buf[hp++] = 0;
@@ -2185,8 +2270,11 @@ function readSymbolPayload(u8: Uint8Array, start: number, len: number, kind: num
   }
   if (kind === 2) return Symbol.for(readStr(u8, start, len));
   if (kind === 3) {
-    if (len !== 1 || u8[start]! >= WELL_KNOWN_SYMBOLS.length) throwInvalidSymbol();
-    return WELL_KNOWN_SYMBOLS[u8[start]!]!;
+    if (len !== 1) throwInvalidSymbol();
+    const id = u8[start]!;
+    const sym = id < WELL_KNOWN_SYMBOLS.length ? WELL_KNOWN_SYMBOLS[id] : undefined;
+    if (sym === undefined) throwInvalidSymbol();
+    return sym;
   }
   throwInvalidSymbol();
 }
@@ -2600,6 +2688,9 @@ function readArrayAtInner(u8: Uint8Array): unknown[] { // NOSONAR: hot-path stat
     decState.pos = headerEnd;
     const count = readU32Cursor(u8);
     if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+    if (count > 0 && entry.minRow === 0) {
+      throw new Error('Non-empty object array requires a payload-bearing field');
+    }
     const minRowBytes = entry.minRow > 0 ? entry.minRow : 1;
     if (count > Math.floor((len - decState.pos) / minRowBytes)) {
       throw new Error('Collection length exceeds remaining input');
@@ -3006,6 +3097,7 @@ function decodeManyFast( // NOSONAR: hot-path state machine
   stringCount: number,
   hasComposite: boolean,
   tailMin: readonly number[],
+  requirePayload: boolean,
 ): Record<string, unknown>[] {
   const len = u8.byteLength;
   let p = start;
@@ -3013,6 +3105,9 @@ function decodeManyFast( // NOSONAR: hot-path state machine
   const count = readI32At(u8, p) >>> 0;
   p += 4;
   if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
+  if (requirePayload && count > 0 && minRow === 0) {
+    throw new Error('Non-empty object array requires a payload-bearing field; collection count exceeds remaining input');
+  }
   const minRowBytes = minRow > 0 ? minRow : 1;
   if (count > Math.floor((len - p) / minRowBytes)) {
     throw new Error('Collection length exceeds remaining input');
@@ -3117,10 +3212,11 @@ function compileClosureManyDecoder(
   stringCount: number,
   hasComposite: boolean,
   tailMin: readonly number[],
+  allowComposite: boolean,
 ): CheckedManyDecoder {
   return (u8) => { // NOSONAR: generated-decoder fallback state machine
     if (!matchesHeader(u8, header)) return null;
-    return decodeManyFast(u8, start, fields, minRow, stringCount, hasComposite, tailMin);
+    return decodeManyFast(u8, start, fields, minRow, stringCount, hasComposite, tailMin, allowComposite);
   };
 }
 
@@ -3136,6 +3232,9 @@ function compileManyDecoder(
   const { properties, nestedSlots, hasBool, needsV } = decoderProperties(fields, tailMin, 'rowLimit', hasNumeric);
   const slotDecls = decoderNestedDecls(nestedSlots);
   const minRowBytes = minRow > 0 ? minRow : 1;
+  const payloadCheck = allowComposite && minRow === 0
+    ? `  if (count > 0) throw new Error('Non-empty object array requires a payload-bearing field; collection count exceeds remaining input');\n`
+    : '';
   const countCheck = hasVariable
     ? `  if (count > Math.floor((len - p) / ${minRowBytes})) throw new Error('Collection length exceeds remaining input');`
     : `  if (count > Math.floor((len - p) / ${minRowBytes})) throw new Error('Collection length exceeds remaining input');\n  if (len - p !== count * ${minRow}) throwTrailing();`;
@@ -3155,7 +3254,7 @@ ${slotDecls}return function decodeMany(u8) {
   const count = (u8[p] | (u8[p + 1] << 8) | (u8[p + 2] << 16) | (u8[p + 3] << 24)) >>> 0;
   p += 4;
   if (count > ${MAX_COLLECTION_LENGTH}) throw new Error('Collection length exceeds limit');
-${countCheck}
+${payloadCheck}${countCheck}
   if (count === 0) { if (p !== len) throwTrailing(); return []; }
 ${dvDecl}${depthInit}  let n = 0;
   let q = 0;
@@ -3180,7 +3279,7 @@ ${endCheck}  return out;
       decState, readObjectAtCached, readArrayAt,
     ) as CheckedManyDecoder;
   } catch {
-    return compileClosureManyDecoder(header, fields, start, minRow, stringCount, hasComposite, tailMin);
+    return compileClosureManyDecoder(header, fields, start, minRow, stringCount, hasComposite, tailMin, allowComposite);
   }
 }
 
@@ -3306,7 +3405,7 @@ function decodeFastManySlow(u8: Uint8Array): Record<string, unknown>[] {
     manyDecSlotA = decoder;
     return decoder(u8)!;
   }
-  return decodeManyFast(u8, end, entry.fields, entry.minRow, entry.stringCount, entry.hasComposite, entry.tailMin);
+  return decodeManyFast(u8, end, entry.fields, entry.minRow, entry.stringCount, entry.hasComposite, entry.tailMin, false);
 }
 
 function decodeFastCompositeManySlow(u8: Uint8Array): Record<string, unknown>[] {
@@ -3337,7 +3436,7 @@ function decodeFastCompositeManySlow(u8: Uint8Array): Record<string, unknown>[] 
     compManyDecSlotA = decoder;
     return decoder(u8)!;
   }
-  return decodeManyFast(u8, end, entry.fields, entry.minRow, entry.stringCount, entry.hasComposite, entry.tailMin);
+  return decodeManyFast(u8, end, entry.fields, entry.minRow, entry.stringCount, entry.hasComposite, entry.tailMin, true);
 }
 
 export function decodeFastMany(input: Uint8Array | ArrayBuffer): Record<string, unknown>[] { // NOSONAR: hot-path state machine
