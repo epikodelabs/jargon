@@ -377,4 +377,125 @@ describe('wide and deep nesting', () => {
     expect(node).toBe(1);
     expect(() => encodeFast({ root: buildAlternating(600) })).toThrowError(/Maximum encode depth exceeded/);
   });
+
+  it('round-trips nested object chains up to the depth cap and rejects beyond it', () => {
+    const buildChain = (levels: number): { root: unknown } => {
+      let value: unknown = 1;
+      for (let i = 0; i < levels; i++) value = { a: value };
+      return { root: value };
+    };
+    const decoded = decodeFast(encodeFast(buildChain(512))) as { root: unknown };
+    let node: unknown = decoded.root;
+    for (let i = 0; i < 512; i++) node = (node as { a: unknown }).a;
+    expect(node).toBe(1);
+    expect(() => encodeFast(buildChain(513))).toThrowError(/Maximum encode depth exceeded/);
+  });
+});
+
+describe('field-name UTF-8 normalization collisions', () => {
+  it('rejects distinct keys that normalize to the same wire name', () => {
+    expect(() => encodeFast({ ['\ud800']: 1, '�': 2 })).toThrowError(/Duplicate field name/);
+    expect(() => encode({ ['\udc00']: 1, '�': 2 })).toThrowError(/Duplicate field name/);
+    expect(() => encodeFast({ ['\ud800']: 1, ['\ud801']: 2 })).toThrowError(/Duplicate field name/);
+    expect(() => encodeFast({ nested: { ['\ud800']: 1, '�': 2 } })).toThrowError(/Duplicate field name/);
+    expect(() => encodeFastMany([{ ['\ud800']: 1, '�': 2 }])).toThrowError(/Duplicate field name/);
+  });
+
+  it('preserves a single normalized lone-surrogate field name and valid surrogate pairs', () => {
+    const value: Record<string, number> = { ['a\ud800']: 1, ['😀']: 2, plain: 3 };
+    for (let pass = 0; pass < 3; pass++) {
+      const out = decodeFast(encodeFast(value));
+      expect(Object.keys(out)).toEqual(['a�', '😀', 'plain']);
+      expect(out['a�']).toBe(1);
+      expect(out['😀']).toBe(2);
+    }
+    const rows = decodeFastMany(encodeFastMany([value, value]));
+    expect(Object.keys(rows[0]!)).toEqual(['a�', '😀', 'plain']);
+    expect(Object.keys(rows[1]!)).toEqual(['a�', '😀', 'plain']);
+  });
+
+  it('rejects duplicate decoded field names in incoming headers', () => {
+    const duplicate = new Uint8Array([
+      2, 0xef, 0xbf, 0xbd, 0,
+      2, 0xef, 0xbf, 0xbd, 0,
+      0, 1, 0, 0, 0, 2, 0, 0, 0,
+    ]);
+    expect(() => decodeFast(duplicate)).toThrowError(/Duplicate field name/);
+    expect(() => decode(duplicate)).toThrowError(/Duplicate field name/);
+  });
+});
+
+describe('kind-1 array payload validation', () => {
+  it('rejects non-empty kind-1 arrays whose shared header has no payload-bearing field', () => {
+    // Nested array followed by sibling field bytes: the sibling payload must not
+    // make a zero-byte kind-1 row count appear to fit.
+    const nested = new Uint8Array([
+      6, 97, 0, 4, 98, 0, 0,
+      1, 7, 120, 0, 0, 1, 0, 0, 0,
+      2, 0, 65, 66,
+    ]);
+    expect(() => decodeFast(nested)).toThrowError(/payload-bearing/);
+    expect(() => decodeFast(nested)).toThrowError(/payload-bearing/);
+    expect(() => decode(nested, { limits: {} })).toThrowError(/payload-bearing/);
+
+    const composite = new Uint8Array([0, 0xfe, 1, 7, 120, 0, 0, 1, 0, 0, 0]);
+    expect(() => decodeFastMany(composite)).toThrowError(/payload-bearing/);
+    expect(() => decodeFastMany(composite)).toThrowError(/payload-bearing/);
+    expect(() => decodeMany(composite)).toThrowError(/payload-bearing/);
+    expect(() => decodeMany(composite, { limits: {} })).toThrowError(/payload-bearing/);
+  });
+
+  it('accepts zero-row kind-1 arrays and payload-bearing non-empty kind-1 arrays', () => {
+    const zeroRows = new Uint8Array([6, 97, 0, 0, 1, 7, 120, 0, 0, 0, 0, 0, 0]);
+    expect(decodeFast(zeroRows)).toEqual({ a: [] });
+    const compositeZero = new Uint8Array([0, 0xfe, 1, 7, 120, 0, 0, 0, 0, 0, 0]);
+    expect(decodeFastMany(compositeZero)).toEqual([]);
+    const valid = new Uint8Array([
+      6, 97, 0, 0,
+      1, 2, 120, 0, 0, 2, 0, 0, 0,
+      1, 0, 0, 0, 2, 0, 0, 0,
+    ]);
+    expect(decodeFast(valid)).toEqual({ a: [{ x: 1 }, { x: 2 }] });
+  });
+});
+
+describe('well-known symbol wire indices', () => {
+  it('uses fixed indices for well-known symbols and rejects invalid indices', () => {
+    const names = [
+      'asyncIterator', 'hasInstance', 'isConcatSpreadable', 'iterator', 'match', 'matchAll',
+      'replace', 'search', 'species', 'split', 'toPrimitive', 'toStringTag', 'unscopables',
+      'dispose', 'asyncDispose',
+    ] as const;
+    const symCtor = Symbol as unknown as Record<string, unknown>;
+    for (let i = 0; i < names.length; i++) {
+      const sym = symCtor[names[i]!];
+      if (typeof sym !== 'symbol') continue;
+      const frame = encodeFast({ s: sym as symbol });
+      expect([...frame]).toEqual([10, 115, 0, 0, 3, 1, 0, i]);
+      expect((decodeFast(frame) as { s: symbol }).s).toBe(sym);
+    }
+    const invalid = new Uint8Array([10, 115, 0, 0, 3, 1, 0, 15]);
+    expect(() => decodeFast(invalid)).toThrowError(/symbol/i);
+    expect(() => decode(invalid, { limits: {} })).toThrowError(/symbol/i);
+  });
+});
+
+describe('nested prototype mutation rejection', () => {
+  it('rejects prototype mutation in nested objects on compiled paths', () => {
+    const makeInner = (): Record<string, unknown> => {
+      const inner: Record<string, unknown> = {};
+      let reads = 0;
+      Object.defineProperty(inner, 'a', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          if (reads++ === 0) Object.setPrototypeOf(inner, { leaked: 'no' });
+          return 1;
+        },
+      });
+      return inner;
+    };
+    for (let i = 0; i < 4; i++) encodeFast({ n: { a: 1 } });
+    expect(() => encodeFast({ n: makeInner() })).toThrowError(/prototype changed/i);
+  });
 });
