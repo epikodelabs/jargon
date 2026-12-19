@@ -1,6 +1,6 @@
 import { BinaryCodecError } from './errors.js';
 import { defaultDecodeLimits, validateDecodeLimits, type DecodeLimits } from './reader.js';
-import { decodeFast, decodeFastMany, encodeFast, encodeFastMany } from './codec.js';
+import { decodeFast, decodeFastMany, encodeFast, encodeFastCopy, encodeFastMany } from './codec.js';
 import { Writer } from './writer.js';
 
 export { BinaryCodecError, type DecodeLimits, defaultDecodeLimits };
@@ -275,28 +275,10 @@ export function encodeTo<T extends object>(value: T, writer: Writer, options?: E
   return writer.writtenBytes();
 }
 
-const SLAB_SIZE = 8192;
-let slab = new Uint8Array(SLAB_SIZE);
-let slabPos = 0;
-
-function copyToSlab(view: Uint8Array): Uint8Array {
-  const len = view.byteLength;
-  if (len === 0) return new Uint8Array(0);
-  if (len > SLAB_SIZE) return view.slice();
-  if (slabPos + len > SLAB_SIZE) {
-    slab = new Uint8Array(SLAB_SIZE);
-    slabPos = 0;
-  }
-  const start = slabPos;
-  slab.set(view, start);
-  slabPos = (start + len + 7) & ~7;
-  return slab.subarray(start, start + len);
-}
-
 /** Encodes a single object with the field-header format into an independent Uint8Array view. */
 export function encode<T extends object>(value: T, options?: EncodeOptions<T>): Uint8Array {
   validateEncodeOptions(options);
-  return copyToSlab(encodeFast(asRecord(value)));
+  return encodeFastCopy(asRecord(value));
 }
 
 /** Decodes a single object from the field-header format. */
