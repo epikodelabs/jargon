@@ -288,11 +288,7 @@ function copyToSlab(view: Uint8Array): Uint8Array {
     slabPos = 0;
   }
   const start = slabPos;
-  if (len <= 64) {
-    for (let i = 0; i < len; i++) slab[start + i] = view[i]!;
-  } else {
-    slab.set(view, start);
-  }
+  slab.set(view, start);
   slabPos = (start + len + 7) & ~7;
   return slab.subarray(start, start + len);
 }

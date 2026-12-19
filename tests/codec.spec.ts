@@ -342,6 +342,11 @@ describe('field-header encoder', () => {
     const samples: Record<string, unknown>[] = [
       { s: '\ufeffbom' },
       { s: 'a\u0080\u07ff\u0800\uffff😀' },
+      { before: 'prefix', s: 'ABCDé', after: 'tail' }, // two-byte UTF-8 tail after a packed ASCII word
+      { before: 'prefix', s: 'ABCDéA', after: 'tail' }, // three-byte UTF-8 tail
+      { before: 'prefix', s: 'ABCDa😀', after: 'tail' }, // one-byte tail after a four-byte scalar
+      { before: 'prefix', s: 'ABCDé😀', after: 'tail' }, // two-byte tail after a four-byte scalar
+      { before: 'prefix', s: 'ABCD漢😀', after: 'tail' }, // three-byte tail after a four-byte scalar
       { s: 'привет мир '.repeat(6) }, // > 40 chars
       { s: '🚀'.repeat(20) }, // > 40 code units
       { s: 'x'.repeat(15) + 'é' + 'y'.repeat(15) },

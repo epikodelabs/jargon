@@ -471,6 +471,56 @@ function writeUtf8Inline(
   return writeUtf8External(s, i, dst, nbuf, q);
 }
 
+/** Packs UTF-8 bytes into complete little-endian words, then writes the 1–3 byte tail. */
+function writeUtf8Packed(s: string, startChar: number, dst: Uint8Array, dv: DataView, q: number): number {
+  let word = 0;
+  let used = 0;
+  for (let i = startChar; i < s.length; i++) {
+    let cp = s.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff) {
+      const low = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
+        i++;
+      } else {
+        cp = 0xfffd;
+      }
+    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+      cp = 0xfffd;
+    }
+
+    let bytes: number;
+    let width: number;
+    if (cp < 0x80) {
+      bytes = cp;
+      width = 1;
+    } else if (cp < 0x800) {
+      bytes = (0xc0 | (cp >> 6)) | ((0x80 | (cp & 0x3f)) << 8);
+      width = 2;
+    } else if (cp < 0x10000) {
+      bytes = (0xe0 | (cp >> 12)) | ((0x80 | ((cp >> 6) & 0x3f)) << 8) | ((0x80 | (cp & 0x3f)) << 16);
+      width = 3;
+    } else {
+      bytes = (0xf0 | (cp >> 18)) | ((0x80 | ((cp >> 12) & 0x3f)) << 8) |
+        ((0x80 | ((cp >> 6) & 0x3f)) << 16) | ((0x80 | (cp & 0x3f)) << 24);
+      width = 4;
+    }
+
+    const total = used + width;
+    word |= bytes << (used * 8);
+    if (total >= 4) {
+      dv.setUint32(q, word, true);
+      q += 4;
+      used = total - 4;
+      word = used === 0 ? 0 : bytes >>> ((4 - (total - width)) * 8);
+    } else {
+      used = total;
+    }
+  }
+  for (let i = 0; i < used; i++) dst[q++] = (word >>> (i * 8)) & 0xff;
+  return q;
+}
+
 /** Writes UTF-8 bytes after a non-ASCII code unit was seen at i into state.buf starting at q. */
 function writeStrUtf8(s: string, i: number, p: number, q: number, tail: number): number {
   const len = s.length;
@@ -480,26 +530,7 @@ function writeStrUtf8(s: string, i: number, p: number, q: number, tail: number):
     grow(q, q + rem * 3 + tail);
     buf = state.buf;
   }
-  if (rem < 48) {
-    for (; i < len; i++) {
-      const c = s.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
-      if (c < 0x80) {
-        buf[q++] = c;
-      } else if (c < 0x800) {
-        buf[q++] = 0xc0 | (c >> 6);
-        buf[q++] = 0x80 | (c & 0x3f);
-      } else if (c < 0xd800 || c > 0xdfff) {
-        buf[q++] = 0xe0 | (c >> 12);
-        buf[q++] = 0x80 | ((c >> 6) & 0x3f);
-        buf[q++] = 0x80 | (c & 0x3f);
-      } else {
-        q = writeUtf8External(s, i, buf, state.nbuf, q);
-        break;
-      }
-    }
-  } else {
-    q = writeUtf8External(s, i, buf, state.nbuf, q);
-  }
+  q = writeUtf8Packed(s, i, buf, state.dv, q);
   const written = q - p - 2;
   if (written > MAX_STRING_BYTES) throwStrLen();
   buf[p] = written & 0xff;
@@ -520,7 +551,15 @@ function writeStr(s: string, p: number, tail: number): number { // NOSONAR: hot-
     buf = state.buf;
   }
   let q = p + 2;
-  for (let i = 0; i < len; i++) {
+  let i = 0;
+  const dv = state.dv;
+  for (; i + 4 <= len; i += 4) { // 4 ASCII code units per store
+    const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2), d = s.charCodeAt(i + 3); // NOSONAR: UTF-16 code-unit loop
+    if ((a | b | c | d) >= 0x80) break;
+    dv.setUint32(q, a | (b << 8) | (c << 16) | (d << 24), true);
+    q += 4;
+  }
+  for (; i < len; i++) {
     const c = s.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
     if (c >= 0x80) {
       const rem = len - i;
@@ -528,23 +567,7 @@ function writeStr(s: string, p: number, tail: number): number { // NOSONAR: hot-
         grow(q, q + rem * 3 + tail);
         buf = state.buf;
       }
-      let j = i;
-      for (; j < len; j++) {
-        const u = s.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
-        if (u < 0x80) {
-          buf[q++] = u;
-        } else if (u < 0x800) {
-          buf[q++] = 0xc0 | (u >> 6);
-          buf[q++] = 0x80 | (u & 0x3f);
-        } else if (u < 0xd800 || u > 0xdfff) {
-          buf[q++] = 0xe0 | (u >> 12);
-          buf[q++] = 0x80 | ((u >> 6) & 0x3f);
-          buf[q++] = 0x80 | (u & 0x3f);
-        } else {
-          q = writeUtf8External(s, j, buf, state.nbuf, q);
-          break;
-        }
-      }
+      q = writeUtf8Packed(s, i, buf, state.dv, q);
       const w = q - p - 2;
       buf[p] = w & 0xff;
       buf[p + 1] = w >>> 8;
@@ -940,7 +963,8 @@ function buildFieldCode(keys: readonly string[], types: readonly number[], valid
         fields[i] = `  v = ${prop};\n${guard}` +
           `  { const sl = v.length; if (sl >= ${NATIVE_UTF8_MIN}) { p = writeStrNative(v, p, ${tail}); buf = state.buf; dv = state.dv; }` +
           ` else { if (p + 2 + sl + ${tail} > buf.byteLength) { grow(p, p + 2 + sl + ${tail}); buf = state.buf; dv = state.dv; }` +
-          ` let q = p + 2, j = 0; for (; j < sl; j++) { const c = v.charCodeAt(j); if (c >= 0x80) break; buf[q++] = c; }` +
+          ` let q = p + 2, j = 0; for (; j + 4 <= sl; j += 4) { const a = v.charCodeAt(j), b = v.charCodeAt(j + 1), c = v.charCodeAt(j + 2), d = v.charCodeAt(j + 3); if ((a | b | c | d) >= 0x80) break; dv.setUint32(q, a | (b << 8) | (c << 16) | (d << 24), true); q += 4; }` +
+          ` for (; j < sl; j++) { const c = v.charCodeAt(j); if (c >= 0x80) break; buf[q++] = c; }` +
           ` if (j === sl) { buf[p] = sl; buf[p + 1] = 0; p = q; } else { p = writeStrUtf8(v, j, p, q, ${tail}); buf = state.buf; dv = state.dv; } } }`;
       } else {
         fields[i] = `  v = ${prop};\n${guard}  p = writeStr(v, p, ${tail});\n  buf = state.buf; dv = state.dv;`;
