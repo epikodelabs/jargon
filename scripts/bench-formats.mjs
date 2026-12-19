@@ -1,6 +1,6 @@
 ﻿import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
-import { encode as jargonEncode, decode as jargonDecode } from './dist/jargon/index.js';
+import { encode as jargonEncode, decode as jargonDecode } from '../dist/jargon/index.js';
 import { encode as msgpackEncode, decode as msgpackDecode } from '@msgpack/msgpack';
 import { encode as cborEncode, decode as cborDecode } from 'cbor-x';
 import { serialize as bsonEncode, deserialize as bsonDecode } from 'bson';
@@ -81,6 +81,7 @@ const formats = [
   { name: 'FlexBuffers', encode: flexEncode, decode: (bytes) => flexDecode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)) },
   { name: 'Amazon Ion (binary)', encode: ionEncode, decode: ionDecode },
   { name: 'JSON', encode: (value) => JSON.stringify(value), decode: (text) => JSON.parse(text) },
+  { name: 'Structured Clone', roundTrip: (value) => structuredClone(value) },
 ];
 
 function median(values) {
@@ -107,6 +108,11 @@ for (const fields of [6, 30]) {
   const sample = makeFixture(fields);
   const iterations = fields === 6 ? (quick ? 300 : 1500) : (quick ? 100 : 500);
   const prepared = formats.map((format) => {
+    if (format.roundTrip !== undefined) {
+      const cloned = format.roundTrip(sample);
+      assert.deepStrictEqual(cloned, sample, `${format.name} round trip mismatch`);
+      return { ...format, byteLength: null };
+    }
     const bytes = format.encode(sample);
     const decoded = format.decode(bytes);
     assert.deepStrictEqual(decoded, sample, `${format.name} round trip mismatch`);
@@ -115,11 +121,13 @@ for (const fields of [6, 30]) {
   });
 
   for (const format of prepared) {
-    const cases = [
-      ['encode', () => format.encode(sample)],
-      ['decode', () => format.decode(format.bytes)],
-      ['round trip', () => format.decode(format.encode(sample))],
-    ];
+    const cases = format.roundTrip !== undefined
+      ? [['round trip', () => format.roundTrip(sample)]]
+      : [
+          ['encode', () => format.encode(sample)],
+          ['decode', () => format.decode(format.bytes)],
+          ['round trip', () => format.decode(format.encode(sample))],
+        ];
     for (const [operation, fn] of cases) {
       const ms = measureFn(fn, iterations);
       results.push({

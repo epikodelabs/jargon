@@ -1,0 +1,174 @@
+name: release
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+-*'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '22.22.3'
+  NPM_VERSION: '12.2.3'
+  PACKAGE_NAME: '@epikodelabs/jargon'
+
+jobs:
+  verify:
+    name: Build, test, and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release-meta.outputs.version }}
+      npm_tag: ${{ steps.release-meta.outputs.npm_tag }}
+      tarball: ${{ steps.package.outputs.tarball }}
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      - name: Verify release metadata
+        id: release-meta
+        run: node scripts/verify-release.mjs
+
+      - name: Verify the repository is public for provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VISIBILITY=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          if [ "$VISIBILITY" != "public" ]; then
+            echo "::error::npm provenance requires a public repository; $GITHUB_REPOSITORY is $VISIBILITY."
+            exit 1
+          fi
+
+      - name: Verify the tag is on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git fetch --no-tags origin "$DEFAULT_BRANCH"
+          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"
+
+      - name: Install npm
+        run: npm install -g "npm@$NPM_VERSION"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build the publishable package
+        run: npm run build
+
+      - name: Verify built package metadata
+        run: node scripts/verify-release.mjs --dist
+
+      - name: Pack and verify the release artifact
+        id: package
+        env:
+          RELEASE_VERSION: ${{ steps.release-meta.outputs.version }}
+        run: |
+          rm -rf dist/release
+          mkdir -p dist/release
+          npm pack ./dist/jargon --pack-destination dist/release --json > dist/release/pack.json
+          node scripts/prepare-release.mjs
+
+      - name: Smoke-test the packed package
+        run: |
+          SMOKE_DIR="$RUNNER_TEMP/jargon-smoke"
+          rm -rf "$SMOKE_DIR"
+          mkdir -p "$SMOKE_DIR"
+          cd "$SMOKE_DIR"
+          npm init -y > /dev/null
+          npm install "$GITHUB_WORKSPACE/${{ steps.package.outputs.tarball }}" --ignore-scripts --no-audit --no-fund
+          node --input-type=module -e "import { encode, decode } from '@epikodelabs/jargon'; const value = { ok: true, n: 42, s: 'hi' }; const out = decode(encode(value)); if (out.ok !== true || out.n !== 42 || out.s !== 'hi') throw new Error('smoke test failed');"
+
+      - name: Upload the release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: jargon-release
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish to npm
+    needs: verify
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Install npm
+        run: npm install -g "npm@$NPM_VERSION"
+
+      - name: Download the release artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: jargon-release
+          path: dist/release
+
+      - name: Verify the downloaded checksums
+        run: cd dist/release && sha256sum -c SHA256SUMS
+
+      - name: Check whether this version is already published
+        id: registry
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set +e
+          PUBLISHED=$(npm view "${PACKAGE_NAME}@${RELEASE_VERSION}" version 2>/dev/null)
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -eq 0 ] && [ -n "$PUBLISHED" ]; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "${PACKAGE_NAME}@${RELEASE_VERSION} is already published; skipping."
+          else
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish to npm
+        if: steps.registry.outputs.already_published != 'true'
+        env:
+          NPM_TAG: ${{ needs.verify.outputs.npm_tag }}
+        run: |
+          TARBALL=$(ls dist/release/*.tgz)
+          npm publish "$TARBALL" --access public --tag "$NPM_TAG" --provenance

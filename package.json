@@ -24,6 +24,7 @@
   "sideEffects": false,
   "scripts": {
     "build": "node scripts/build.mjs && node scripts/finalize-dist.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "npm run test:unit && npm run test:roundtrip && npm run test:boundary && npm run test:regression && npm run test:fuzz && npm run test:property && npm run test:compatibility && npm run test:cross-runtime",
     "test:unit": "jasmine --spec tests/api.spec.ts && jasmine --spec tests/io.spec.ts && jasmine --spec tests/codec.spec.ts",
     "test:roundtrip": "jasmine --spec tests/guarantees.spec.ts",
@@ -37,8 +38,8 @@
     "test:stress": "jasmine --spec tests/codec.stress.spec.ts",
     "test:all": "npm test && npm run test:stress",
     "bench": "npm run build && node bench.mjs",
-    "bench:formats": "npm run build && node bench-formats.mjs",
-    "bench:formats:quick": "npm run build && node bench-formats.mjs --quick",
+    "bench:formats": "npm run build && node scripts/bench-formats.mjs",
+    "bench:formats:quick": "npm run build && node scripts/bench-formats.mjs --quick",
     "bench:quick": "npm run build && node bench.mjs --quick",
     "bench:io": "npm run build && node bench.mjs --io",
     "bench:io:quick": "npm run build && node bench.mjs --io --quick",
