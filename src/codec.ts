@@ -312,7 +312,7 @@ const OBJ_PROTO = Object.prototype;
 
 function refreshProtoDirty(): void {
   protoDirty = false;
-  for (const key in pollutionProbe) { // NOSONAR: allocation-free inherited-key presence probe
+  for (const _key in pollutionProbe) { // NOSONAR: allocation-free inherited-key presence probe
     protoDirty = true;
     break;
   }
@@ -409,9 +409,6 @@ function grow(written: number, required: number): void {
   state.nbuf = nodeBufferCtor !== null ? nodeBufferCtor.from(next.buffer) : null;
 }
 
-// Reused key snapshot for the direct-write cold path (one allocation, amortized).
-const keysScratch: string[] = [];
-
 /** Encodes a string slice via Node Buffer.utf8Write (when available) or TextEncoder.encodeInto. */
 function writeUtf8External(
   s: string, startChar: number, dst: Uint8Array, nbuf: NodeBufferView | null, q: number,
@@ -471,41 +468,36 @@ function writeUtf8Inline(
   return writeUtf8External(s, i, dst, nbuf, q);
 }
 
+function utf8ByteWidth(cp: number): number {
+  if (cp < 0x80) return 1;
+  if (cp < 0x800) return 2;
+  if (cp < 0x10000) return 3;
+  return 4;
+}
+
+function utf8PackedBytes(cp: number): number {
+  if (cp < 0x80) return cp;
+  if (cp < 0x800) return (0xc0 | (cp >> 6)) | ((0x80 | (cp & 0x3f)) << 8);
+  if (cp < 0x10000) {
+    return (0xe0 | (cp >> 12)) | ((0x80 | ((cp >> 6) & 0x3f)) << 8) | ((0x80 | (cp & 0x3f)) << 16);
+  }
+  return (0xf0 | (cp >> 18)) | ((0x80 | ((cp >> 12) & 0x3f)) << 8) |
+    ((0x80 | ((cp >> 6) & 0x3f)) << 16) | ((0x80 | (cp & 0x3f)) << 24);
+}
+
 /** Packs UTF-8 bytes into complete little-endian words, then writes the 1–3 byte tail. */
 function writeUtf8Packed(s: string, startChar: number, dst: Uint8Array, dv: DataView, q: number): number {
   let word = 0;
   let used = 0;
   for (let i = startChar; i < s.length; i++) {
-    let cp = s.charCodeAt(i);
-    if (cp >= 0xd800 && cp <= 0xdbff) {
-      const low = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
-      if (low >= 0xdc00 && low <= 0xdfff) {
-        cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
-        i++;
-      } else {
-        cp = 0xfffd;
-      }
-    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+    let cp = s.codePointAt(i)!;
+    if (cp > 0xffff) {
+      i++;
+    } else if (cp >= 0xd800 && cp <= 0xdfff) {
       cp = 0xfffd;
     }
-
-    let bytes: number;
-    let width: number;
-    if (cp < 0x80) {
-      bytes = cp;
-      width = 1;
-    } else if (cp < 0x800) {
-      bytes = (0xc0 | (cp >> 6)) | ((0x80 | (cp & 0x3f)) << 8);
-      width = 2;
-    } else if (cp < 0x10000) {
-      bytes = (0xe0 | (cp >> 12)) | ((0x80 | ((cp >> 6) & 0x3f)) << 8) | ((0x80 | (cp & 0x3f)) << 16);
-      width = 3;
-    } else {
-      bytes = (0xf0 | (cp >> 18)) | ((0x80 | ((cp >> 12) & 0x3f)) << 8) |
-        ((0x80 | ((cp >> 6) & 0x3f)) << 16) | ((0x80 | (cp & 0x3f)) << 24);
-      width = 4;
-    }
-
+    const bytes = utf8PackedBytes(cp);
+    const width = utf8ByteWidth(cp);
     const total = used + width;
     word |= bytes << (used * 8);
     if (total >= 4) {
@@ -596,16 +588,12 @@ function writeHeaderBytes(dst: Uint8Array, keys: readonly string[], types: Array
 
 function hasLoneSurrogateKey(key: string): boolean {
   for (let i = 0; i < key.length; i++) {
-    const c = key.charCodeAt(i);
-    if (c >= 0xd800 && c <= 0xdbff) {
-      const next = i + 1 < key.length ? key.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        i++;
-        continue;
-      }
-      return true;
+    const cp = key.codePointAt(i)!;
+    if (cp > 0xffff) {
+      i++;
+      continue;
     }
-    if (c >= 0xdc00 && c <= 0xdfff) return true;
+    if (cp >= 0xd800 && cp <= 0xdfff) return true;
   }
   return false;
 }
@@ -615,22 +603,14 @@ function normalizeFieldName(key: string): string {
   let out: string | null = null;
   let last = 0;
   for (let i = 0; i < key.length; i++) {
-    const c = key.charCodeAt(i);
-    let lone = false;
-    if (c >= 0xd800 && c <= 0xdbff) {
-      const next = i + 1 < key.length ? key.charCodeAt(i + 1) : 0;
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        i++;
-        continue;
-      }
-      lone = true;
-    } else if (c >= 0xdc00 && c <= 0xdfff) {
-      lone = true;
+    const cp = key.codePointAt(i)!;
+    if (cp > 0xffff) {
+      i++;
+      continue;
     }
-    if (lone) {
-      out = (out ?? '') + key.slice(last, i) + '\uFFFD';
-      last = i + 1;
-    }
+    if (cp < 0xd800 || cp > 0xdfff) continue;
+    out = (out ?? '') + key.slice(last, i) + '\uFFFD';
+    last = i + 1;
   }
   return out === null ? key : out + key.slice(last);
 }
@@ -646,20 +626,33 @@ function assertUniqueNormalizedFieldNames(keys: readonly string[]): void {
   }
 }
 
-function buildShape(keys: readonly string[], types: readonly number[], prebuiltHeader?: Uint8Array): Shape {
-  if (keys.length > MAX_FIELDS) throw new RangeError('Too many fields (maxFields)');
+function validateFieldKeys(keys: readonly string[]): void {
   let hasSurrogateKey = false;
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!;
+  for (const key of keys) {
     if (key.includes('\0')) throw new TypeError('Field names must not contain NUL');
     if (!hasSurrogateKey && hasLoneSurrogateKey(key)) hasSurrogateKey = true;
   }
   if (hasSurrogateKey) assertUniqueNormalizedFieldNames(keys);
-  let composite = false;
+}
+
+function typesHaveComposite(types: readonly number[]): boolean {
+  for (const type of types) {
+    if (isCompositeType(type)) return true;
+  }
+  return false;
+}
+
+function shapeScratchSize(keys: readonly string[]): number {
+  let worst = 1;
+  for (const key of keys) worst += 2 + key.length * 3;
+  return worst;
+}
+
+function buildShape(keys: readonly string[], types: readonly number[], prebuiltHeader?: Uint8Array): Shape {
+  if (keys.length > MAX_FIELDS) throw new RangeError('Too many fields (maxFields)');
+  validateFieldKeys(keys);
+  const composite = typesHaveComposite(types);
   if (prebuiltHeader !== undefined) {
-    for (const t of types) {
-      if (isCompositeType(t)) { composite = true; break; }
-    }
     return {
       keys: [...keys],
       types: [...types],
@@ -674,13 +667,7 @@ function buildShape(keys: readonly string[], types: readonly number[], prebuiltH
       uses: 0,
     };
   }
-  let worst = 1;
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!;
-    worst += 2 + key.length * 3;
-    const t = types[i]!;
-    if (isCompositeType(t)) composite = true;
-  }
+  const worst = shapeScratchSize(keys);
   if (worst > headerScratch.byteLength) {
     headerScratch = new Uint8Array(Math.max(worst, headerScratch.byteLength * 2));
   }
@@ -1613,15 +1600,6 @@ function writeValueRaw(value: unknown, type: number): void {
   if (type === T_ARRAY) { writeArray(value as unknown[]); return; }
   throw new TypeError(`Unsupported value type tag: ${type}`);
 }
-
-function writeValue(value: unknown, type: number): void {
-  const actual = valueType(value);
-  if (actual !== type && !(type === T_F64 && actual === T_I32)) {
-    throw new TypeError('Value changed between field scan and write');
-  }
-  writeValueRaw(value, type);
-}
-
 
 function encodeFastGeneric(value: Record<string, unknown>): Uint8Array {
   const proto = Object.getPrototypeOf(value);
@@ -3220,16 +3198,18 @@ function decodeManyFast( // NOSONAR: hot-path state machine
   return out;
 }
 
-function compileClosureManyDecoder(
-  header: Uint8Array,
-  fields: readonly HeaderField[],
-  start: number,
-  minRow: number,
-  stringCount: number,
-  hasComposite: boolean,
-  tailMin: readonly number[],
-  allowComposite: boolean,
-): CheckedManyDecoder {
+interface ManyFallbackOptions {
+  readonly fields: readonly HeaderField[];
+  readonly start: number;
+  readonly minRow: number;
+  readonly stringCount: number;
+  readonly hasComposite: boolean;
+  readonly tailMin: readonly number[];
+  readonly allowComposite: boolean;
+}
+
+function compileClosureManyDecoder(header: Uint8Array, options: ManyFallbackOptions): CheckedManyDecoder {
+  const { fields, start, minRow, stringCount, hasComposite, tailMin, allowComposite } = options;
   return (u8) => { // NOSONAR: generated-decoder fallback state machine
     if (!matchesHeader(u8, header)) return null;
     return decodeManyFast(u8, start, fields, minRow, stringCount, hasComposite, tailMin, allowComposite);
@@ -3295,7 +3275,7 @@ ${endCheck}  return out;
       decState, readObjectAtCached, readArrayAt,
     ) as CheckedManyDecoder;
   } catch {
-    return compileClosureManyDecoder(header, fields, start, minRow, stringCount, hasComposite, tailMin, allowComposite);
+    return compileClosureManyDecoder(header, { fields, start, minRow, stringCount, hasComposite, tailMin, allowComposite });
   }
 }
 
