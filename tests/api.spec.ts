@@ -71,6 +71,14 @@ describe('binary object codec', () => {
     expect(decode<User>(bytes)).toEqual({ id: 7, name: 'Ada', active: true });
   });
 
+  it('keeps encoded views stable after later encodes rotate the output slab', () => {
+    const first = encode({ id: 1, name: 'first', active: true });
+    const second = encode({ id: 2, name: 'second', active: false });
+    for (let i = 0; i < 300; i++) encode({ id: i, name: `row-${i}`, active: i % 2 === 0 });
+    expect(decode(first)).toEqual({ id: 1, name: 'first', active: true });
+    expect(decode(second)).toEqual({ id: 2, name: 'second', active: false });
+  });
+
   it('round-trips repeated encodes with different shapes and modes (header cache)', () => {
     for (let i = 0; i < 3; i++) {
       const a = encode<User>({ id: i, name: `n${i}`, active: i % 2 === 0 });
