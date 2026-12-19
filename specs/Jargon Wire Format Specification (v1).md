@@ -1,6 +1,6 @@
 # Jargon Wire Format Specification (v1)
 
-*@epikodelabs/jargon · package version 1.0.1 · derived from the reference implementation (`src/codec.ts`, `src/index.ts`) and the v1 compatibility fixtures (`tests/compatibility.spec.ts`)*
+*@epikodelabs/jargon · package version 1.0.2 · derived from the reference implementation (`src/codec.ts`, `src/index.ts`) and the v1 compatibility fixtures (`tests/compatibility.spec.ts`)*
 
 ## 1. Overview
 
