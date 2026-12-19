@@ -552,13 +552,6 @@ function writeStr(s: string, p: number, tail: number): number { // NOSONAR: hot-
   }
   let q = p + 2;
   let i = 0;
-  const dv = state.dv;
-  for (; i + 4 <= len; i += 4) { // 4 ASCII code units per store
-    const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2), d = s.charCodeAt(i + 3); // NOSONAR: UTF-16 code-unit loop
-    if ((a | b | c | d) >= 0x80) break;
-    dv.setUint32(q, a | (b << 8) | (c << 16) | (d << 24), true);
-    q += 4;
-  }
   for (; i < len; i++) {
     const c = s.charCodeAt(i); // NOSONAR: UTF-16 code-unit loop
     if (c >= 0x80) {
@@ -963,8 +956,7 @@ function buildFieldCode(keys: readonly string[], types: readonly number[], valid
         fields[i] = `  v = ${prop};\n${guard}` +
           `  { const sl = v.length; if (sl >= ${NATIVE_UTF8_MIN}) { p = writeStrNative(v, p, ${tail}); buf = state.buf; dv = state.dv; }` +
           ` else { if (p + 2 + sl + ${tail} > buf.byteLength) { grow(p, p + 2 + sl + ${tail}); buf = state.buf; dv = state.dv; }` +
-          ` let q = p + 2, j = 0; for (; j + 4 <= sl; j += 4) { const a = v.charCodeAt(j), b = v.charCodeAt(j + 1), c = v.charCodeAt(j + 2), d = v.charCodeAt(j + 3); if ((a | b | c | d) >= 0x80) break; dv.setUint32(q, a | (b << 8) | (c << 16) | (d << 24), true); q += 4; }` +
-          ` for (; j < sl; j++) { const c = v.charCodeAt(j); if (c >= 0x80) break; buf[q++] = c; }` +
+          ` let q = p + 2, j = 0; for (; j < sl; j++) { const c = v.charCodeAt(j); if (c >= 0x80) break; buf[q++] = c; }` +
           ` if (j === sl) { buf[p] = sl; buf[p + 1] = 0; p = q; } else { p = writeStrUtf8(v, j, p, q, ${tail}); buf = state.buf; dv = state.dv; } } }`;
       } else {
         fields[i] = `  v = ${prop};\n${guard}  p = writeStr(v, p, ${tail});\n  buf = state.buf; dv = state.dv;`;
