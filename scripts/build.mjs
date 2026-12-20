@@ -8,7 +8,7 @@ import { rollup } from 'rollup';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(root, 'dist', 'jargon');
 
-const DECLARATION_ORDER = ['errors.d.ts', 'reader.d.ts', 'writer.d.ts', 'codec.d.ts', 'index.d.ts'];
+const DECLARATION_ORDER = ['codec.d.ts', 'index.d.ts'];
 
 function cleanDeclaration(text) {
   return text
@@ -54,7 +54,7 @@ try {
   const declarations = [
     ...declarationParts,
     '',
-    'export { BinaryCodecError, defaultEncodeLimits, encodeTo, encode, decode, encodeManyTo, encodeMany, decodeMany, Writer, Reader, encodeFast, decodeFast, encodeFastMany, decodeFastMany };',
+    'export { BinaryCodecError, defaultEncodeLimits, encode, decode, encodeMany, decodeMany, encodeFast, decodeFast, encodeFastMany, decodeFastMany };',
     'export type { EncodeLimits, CollectionMode, EncodeOptions, EncodeManyOptions };',
     '',
   ].join('\n');

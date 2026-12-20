@@ -1,3 +1,10 @@
+export class BinaryCodecError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BinaryCodecError';
+  }
+}
+
 // Field-header-per-message format:
 //   header:  [type][utf8 name][0] ... [0]
 //   payload: values in header order

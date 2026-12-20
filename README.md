@@ -64,8 +64,6 @@ const restored = decode<typeof payload>(encode(payload));
 | `decode<T>(input)` | `T` | Decode a single object |
 | `encodeMany(values, options?)` | `ArrayBuffer` | Encode a collection |
 | `decodeMany<T>(input)` | `T[]` | Decode a collection |
-| `encodeTo(value, writer, options?)` | `Uint8Array` | Encode into a `Writer` view |
-| `encodeManyTo(values, writer, options?)` | `Uint8Array` | Encode a collection into a `Writer` view |
 
 `decode` / `decodeMany` accept `Uint8Array` or `ArrayBuffer`. `mode?: 'tuples' | 'columns'` is accepted for compatibility (frames are always row-oriented); `omitFieldNames` is rejected. `options.limits` enforces `EncodeLimits` during encoding.
 
@@ -127,7 +125,7 @@ Among the schema-less, non-native JavaScript codecs measured here, Jargon is fas
 
 ## Encode limits and safety
 
-Pass `limits` to `encode`, `encodeTo`, `encodeMany`, or `encodeManyTo` to enforce size, depth, field-count, and collection ceilings when producing frames:
+Pass `limits` to `encode` or `encodeMany` to enforce size, depth, field-count, and collection ceilings when producing frames:
 
 ```ts
 encode(value, { limits: { maxBytes: 1024 * 1024, maxDepth: 32, maxCollectionLength: 10_000 } });
@@ -141,11 +139,10 @@ encode(value, { limits: { maxBytes: 1024 * 1024, maxDepth: 32, maxCollectionLeng
 | `maxStringBytes` | 65,535 bytes |
 | `maxFields` | 4096 |
 
-Invalid limits throw `BinaryCodecError` before encoding. When `limits` is supplied, the encoded frame is validated against those bounds before returning or writing to a `Writer`; when omitted, fixed format caps still apply. `decode` and `decodeMany` always enforce the fixed format caps and count/input-size checks.
+Invalid limits throw `BinaryCodecError` before encoding. When `limits` is supplied, the encoded frame is validated against those bounds before returning; when omitted, fixed format caps still apply. `decode` and `decodeMany` always enforce the fixed format caps and count/input-size checks.
 
 ## Advanced
 
 - `encodeFast`, `encodeFastMany` — encode into reusable internal buffers and return views; copy (e.g. `.slice()`) before keeping results across later calls.
 - `decodeFast`, `decodeFastMany` — low-level aliases for decoding frames.
-- `Writer`, `Reader` — independent general-purpose binary primitives; they do not use the object-frame format.
 - `BinaryCodecError`, `EncodeLimits`, `defaultEncodeLimits` — error and limit types.

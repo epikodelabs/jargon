@@ -29,7 +29,7 @@
     "lint": "npm run typecheck",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "npm run test:unit && npm run test:roundtrip && npm run test:boundary && npm run test:regression && npm run test:fuzz && npm run test:property && npm run test:compatibility && npm run test:cross-runtime",
-    "test:unit": "jasmine --spec tests/api.spec.ts && jasmine --spec tests/io.spec.ts && jasmine --spec tests/codec.spec.ts",
+    "test:unit": "jasmine --spec tests/api.spec.ts && jasmine --spec tests/codec.spec.ts",
     "test:roundtrip": "jasmine --spec tests/guarantees.spec.ts",
     "test:boundary": "jasmine --spec tests/boundary.spec.ts",
     "test:regression": "jasmine --spec tests/regression.spec.ts",
@@ -44,8 +44,6 @@
     "bench:formats": "npm run build && node scripts/bench-formats.mjs",
     "bench:formats:quick": "npm run build && node scripts/bench-formats.mjs --quick",
     "bench:quick": "npm run build && node bench.mjs --quick",
-    "bench:io": "npm run build && node bench.mjs --io",
-    "bench:io:quick": "npm run build && node bench.mjs --io --quick",
     "bench:cold": "npm run build && node bench.mjs --cold",
     "pack:check": "npm pack ./dist/jargon --dry-run",
     "publish:package": "npm publish ./dist/jargon --access public"

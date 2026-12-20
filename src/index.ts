@@ -1,6 +1,4 @@
-import { BinaryCodecError } from './errors.js';
-import { decodeFast, decodeFastMany, encodeFast, encodeFastCopy, encodeFastMany } from './codec.js';
-import { Writer } from './writer.js';
+import { BinaryCodecError, decodeFast, decodeFastMany, encodeFast, encodeFastCopy, encodeFastMany } from './codec.js';
 
 export { BinaryCodecError };
 export interface EncodeLimits {
@@ -299,15 +297,6 @@ function asRecord(value: object): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-/** Encodes a single object into a caller-owned Writer and returns a zero-copy view. */
-export function encodeTo<T extends object>(value: T, writer: Writer, options?: EncodeOptions<T>): Uint8Array {
-  const limits = validateEncodeOptions(options);
-  const bytes = encodeFast(asRecord(value));
-  if (limits !== null) applyEncodeLimits(bytes, limits, false);
-  writer.bytes(bytes);
-  return writer.writtenBytes();
-}
-
 /** Encodes a single object with the field-header format into an independent Uint8Array view. */
 export function encode<T extends object>(value: T, options?: EncodeOptions<T>): Uint8Array {
   const limits = validateEncodeOptions(options);
@@ -322,19 +311,6 @@ export function decode<T extends object = Record<string, unknown>>(
   input: ArrayBuffer | Uint8Array,
 ): T {
   return decodeFast(input) as T;
-}
-
-/** Encodes a collection into a caller-owned Writer and returns a zero-copy view. */
-export function encodeManyTo<T extends object>(
-  values: readonly T[],
-  writer: Writer,
-  options?: EncodeManyOptions<T>,
-): Uint8Array {
-  const limits = validateManyOptions(options);
-  const bytes = encodeFastMany(values as readonly Record<string, unknown>[]);
-  if (limits !== null) applyEncodeLimits(bytes, limits, true);
-  writer.bytes(bytes);
-  return writer.writtenBytes();
 }
 
 /** Encodes a collection with the field-header format into an exact-sized ArrayBuffer. */
@@ -352,7 +328,5 @@ export function decodeMany<T extends object = Record<string, unknown>>(
   return decodeFastMany(input) as T[];
 }
 
-// Low-level primitives are public for protocol-specific encoders and benchmarks.
-export { Writer } from './writer.js';
-export { Reader } from './reader.js';
+// Low-level fast paths are public for benchmarks and advanced callers.
 export { encodeFast, decodeFast, encodeFastMany, decodeFastMany } from './codec.js';

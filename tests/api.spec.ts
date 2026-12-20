@@ -21,7 +21,7 @@ function indexOfBytes(haystack: ArrayBuffer | Uint8Array, needle: string, from =
 function containsBytes(haystack: ArrayBuffer | Uint8Array, needle: string): boolean {
   return indexOfBytes(haystack, needle) !== -1;
 }
-import { decode, decodeMany, decodeFast, decodeFastMany, encode, encodeTo, encodeMany, encodeFast, encodeFastMany, Writer } from '../src/index.js';
+import { decode, decodeMany, decodeFast, decodeFastMany, encode, encodeMany, encodeFast, encodeFastMany } from '../src/index.js';
 
 type User = { id: number; name: string; active: boolean; extra?: unknown };
 
@@ -241,24 +241,6 @@ describe('binary object codec', () => {
       }
     });
 
-    it('supports zero-copy encodeTo and encodeManyTo with reusable Writer', async () => {
-      const { encodeTo, encodeManyTo, Writer } = await import('../src/index.js');
-      const writer = new Writer();
-      const input: User = { id: 9, name: 'Grace', active: true };
-      const view = encodeTo(input, writer);
-      expect(decode<User>(view)).toEqual(input);
-
-      writer.reset();
-      const list: User[] = [
-        { id: 1, name: 'A', active: true },
-        { id: 2, name: 'B', active: false },
-        { id: 3, name: 'C', active: true },
-        { id: 4, name: 'D', active: false },
-      ];
-      const colView = encodeManyTo(list, writer, { mode: 'columns' });
-      expect(decodeMany<User>(colView)).toEqual(list);
-    });
-
     it('encodes recursive [header][data] structs and homogeneous arrays by default with heterogeneous fallback', () => {
       const payload = {
         ints: [1, -2, 300, 4096],
@@ -330,10 +312,6 @@ describe('binary object codec', () => {
       encode(structArray);
       expect(() => encode(structArray, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
       expect(() => encode(structArray, { limits: { maxStringBytes: 1 } })).toThrowError(/maxStringBytes/);
-
-      const writer = new Writer();
-      expect(() => encodeTo(flat, writer, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
-      expect(writer.length).toBe(0);
     });
 
     it('rejects unsupported function values consistently', () => {

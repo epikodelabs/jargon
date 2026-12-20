@@ -6,7 +6,7 @@
 
 Jargon is a self-describing binary format for JavaScript objects and collections of objects. Every frame carries its own field names and value types, so a decoder needs no schema, registry, or out-of-band configuration. The format has no version byte, no magic number, no length prefix, and no checksum. A frame is valid if and only if it parses completely under the grammar below and consumes every input byte.
 
-This document specifies the **wire format** only. The `Writer` and `Reader` classes exported by the package are independent binary primitives and do not read or write this format.
+This document specifies the **wire format** only.
 
 ### 1.1 Conventions
 
@@ -23,8 +23,8 @@ There are two top-level frame kinds. Object frames begin with an object header. 
 
 | Frame | Produced by | Contents |
 | --- | --- | --- |
-| **Object frame** | `encode`, `encodeFast`, `encodeTo` | one root object: `header` then `payload` |
-| **Collection frame** | `encodeMany`, `encodeFastMany`, `encodeManyTo` | an ordered list of root objects |
+| **Object frame** | `encode`, `encodeFast` | one root object: `header` then `payload` |
+| **Collection frame** | `encodeMany`, `encodeFastMany` | an ordered list of root objects |
 
 A decoder MUST know which kind it is decoding; the API (`decode` vs `decodeMany`) selects it. The root of an object frame MUST be a non-null object record, not an array, `Date`, `Map`, `Set`, or typed array. Objects with custom prototypes are serialized by their own enumerable string-keyed properties; prototype identity is not preserved. A root `ArrayBuffer`, `DataView`, `WeakMap`, `WeakSet`, or `WeakRef` is not specially tagged and, like other ordinary objects, has no serialized data unless it exposes own enumerable string-keyed properties.
 
@@ -310,7 +310,7 @@ Exceeding an encode limit throws `RangeError` (depth, count, BigInt) or an error
 
 ### 8.2 Caller-supplied encode limits
 
-The public `encode`, `encodeTo`, `encodeMany`, and `encodeManyTo` APIs accept optional `options.limits` (`EncodeLimits`). When supplied, the reference API merges it with `defaultEncodeLimits`, validates the resulting values before encoding, and validates the produced frame against those bounds before returning or writing into a caller `Writer`. `encodeFast`, `encodeFastMany`, `decode`, `decodeMany`, `decodeFast`, and `decodeFastMany` do not accept caller limits.
+The public `encode` and `encodeMany` APIs accept optional `options.limits` (`EncodeLimits`). When supplied, the reference API merges it with `defaultEncodeLimits`, validates the resulting values before encoding, and validates the produced frame against those bounds before returning. `encodeFast`, `encodeFastMany`, `decode`, `decodeMany`, `decodeFast`, and `decodeFastMany` do not accept caller limits.
 
 | Limit | Default |
 | --- | --- |
@@ -371,7 +371,7 @@ Breakdown of the payload after the header:
 
 ## 11. Security considerations
 
-The decoder checks counts against fixed caps and conservative minimum encoded sizes before allocating collection results. In particular, a non-empty kind-1 array cannot use a zero-payload shared header to allocate rows. Producers can supply `maxBytes`, `maxDepth`, `maxCollectionLength`, `maxStringBytes`, and `maxFields` via `encode` / `encodeTo` / `encodeMany` / `encodeManyTo` `options.limits` (section 8.2). The `maxStringBytes` budget is per item, not cumulative. Cached header and decoder state in the reference implementation is bounded (256 entries each). Getters on source objects run during encoding in field order; the reference encoder isolates reentrant encoding and rejects type or prototype drift between its scan and write passes. It also rejects field-name collisions caused by UTF-8 replacement of lone surrogates, so it does not emit duplicate normalized header names.
+The decoder checks counts against fixed caps and conservative minimum encoded sizes before allocating collection results. In particular, a non-empty kind-1 array cannot use a zero-payload shared header to allocate rows. Producers can supply `maxBytes`, `maxDepth`, `maxCollectionLength`, `maxStringBytes`, and `maxFields` via `encode` / `encodeMany` `options.limits` (section 8.2). The `maxStringBytes` budget is per item, not cumulative. Cached header and decoder state in the reference implementation is bounded (256 entries each). Getters on source objects run during encoding in field order; the reference encoder isolates reentrant encoding and rejects type or prototype drift between its scan and write passes. It also rejects field-name collisions caused by UTF-8 replacement of lone surrogates, so it does not emit duplicate normalized header names.
 
 ## 12. Conformance clarifications
 
