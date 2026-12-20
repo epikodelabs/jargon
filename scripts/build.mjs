@@ -54,8 +54,8 @@ try {
   const declarations = [
     ...declarationParts,
     '',
-    'export { BinaryCodecError, defaultEncodeLimits, encode, decode, encodeMany, decodeMany, encodeFast, decodeFast, encodeFastMany, decodeFastMany };',
-    'export type { EncodeLimits, CollectionMode, EncodeOptions, EncodeManyOptions };',
+    'export { BinaryCodecError, defaultEncodeLimits, encode, decode, encodeFast, decodeFast, encodeFastMany, decodeFastMany };',
+    'export type { EncodeLimits, EncodeOptions };',
     '',
   ].join('\n');
   await fs.writeFile(path.join(distDir, 'index.d.ts'), declarations);

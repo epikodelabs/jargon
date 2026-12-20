@@ -3,11 +3,9 @@
 import {
   defaultEncodeLimits,
   decode,
-  decodeMany,
   decodeFast,
   decodeFastMany,
   encode,
-  encodeMany,
   encodeFast,
   encodeFastMany,
 } from '../src/index.js';
@@ -103,6 +101,6 @@ describe('wire-format compatibility v1', () => {
     const frame = fromHex(FIXTURES.object.hex);
     expect(decode(frame)).toEqual(FIXTURES.object.value);
     expect(decode(new Uint8Array(encode(FIXTURES.object.value)).buffer)).toEqual(FIXTURES.object.value);
-    expect(decodeMany(new Uint8Array(encodeMany(FIXTURES.collection.rows)).buffer)).toEqual(FIXTURES.collection.rows);
+    expect(decodeFastMany(encodeFastMany(FIXTURES.collection.rows))).toEqual(FIXTURES.collection.rows);
   });
 });

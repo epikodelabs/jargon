@@ -3,12 +3,10 @@
 import {
   BinaryCodecError,
   decode,
-  decodeMany,
   decodeFast,
   decodeFastMany,
   defaultEncodeLimits,
   encode,
-  encodeMany,
   encodeFast,
   encodeFastMany,
 } from '../src/index.js';
@@ -91,7 +89,15 @@ describe('boundary values and limits', () => {
     expect(() => encode(sample, { limits: { maxCollectionLength: 1 } })).toThrowError(/limit/i);
     expect(() => encode(sample, { limits: { maxFields: 1 } })).toThrowError(/maxFields/);
     expect(() => encode(sample, { limits: { maxDepth: Number.NaN } })).toThrowError(BinaryCodecError);
-    expect(() => encodeMany([{ a: 1 }], { limits: { maxBytes: Number.POSITIVE_INFINITY } }))
+    expect(() => encode([{ a: 1 }], { limits: { maxBytes: Number.POSITIVE_INFINITY } }))
       .toThrowError(BinaryCodecError);
+
+    const array = [1, 2, 3];
+    const arrayBytes = encode(array);
+    expect(decode<number[]>(encode(array, { limits: { maxBytes: arrayBytes.byteLength, maxCollectionLength: 3 } }))).toEqual(array);
+    expect(() => encode(array, { limits: { maxBytes: arrayBytes.byteLength - 1 } })).toThrowError(/maxBytes/);
+    expect(() => encode(array, { limits: { maxCollectionLength: 2 } })).toThrowError(/limit/i);
+    expect(() => encode([[[1]]], { limits: { maxDepth: 1 } })).toThrowError(/maxDepth/);
+    expect(decode<unknown[]>(encode([[[1]]], { limits: { maxDepth: 2 } }))).toEqual([[[1]]]);
   });
 });

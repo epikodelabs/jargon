@@ -1,6 +1,6 @@
 /// <reference types="jasmine" />
 
-import { decode, decodeMany, encode, encodeMany } from '../src/index.js';
+import { decode, encode } from '../src/index.js';
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -135,10 +135,10 @@ describe('structural properties', () => {
     }
 
     const rows = values.slice(0, 20);
-    const manyFrame = encodeMany(rows);
-    const decodedRows = decodeMany<typeof rows[number]>(manyFrame);
+    const manyFrame = encode(rows);
+    const decodedRows = decode<typeof rows>(manyFrame);
     expectEquivalent(decodedRows, rows);
-    expect([...new Uint8Array(encodeMany(decodedRows))]).toEqual([...new Uint8Array(manyFrame)]);
+    expect([...encode(decodedRows)]).toEqual([...manyFrame]);
   });
 
   it('keeps encoding deterministic across shape-cache churn and alternating layouts', () => {

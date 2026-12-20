@@ -21,7 +21,7 @@ function indexOfBytes(haystack: ArrayBuffer | Uint8Array, needle: string, from =
 function containsBytes(haystack: ArrayBuffer | Uint8Array, needle: string): boolean {
   return indexOfBytes(haystack, needle) !== -1;
 }
-import { decode, decodeMany, decodeFast, decodeFastMany, encode, encodeMany, encodeFast, encodeFastMany } from '../src/index.js';
+import { decode, decodeFast, decodeFastMany, encode, encodeFast, encodeFastMany } from '../src/index.js';
 
 type User = { id: number; name: string; active: boolean; extra?: unknown };
 
@@ -35,9 +35,9 @@ describe('binary object codec', () => {
     expect(decode(encodeFast(value))).toEqual(value);
 
     const rows = [{ id: 1, name: 'A', active: true }, { id: 2, name: 'B', active: false }];
-    const frame = encodeMany(rows);
-    expect(decodeFastMany(new Uint8Array(frame))).toEqual(rows);
-    expect(decodeMany(encodeFastMany(rows))).toEqual(rows);
+    const frame = encodeFastMany(rows);
+    expect(decodeFastMany(frame)).toEqual(rows);
+    expect(decodeFastMany(encodeFastMany(rows))).toEqual(rows);
   });
   it('round-trips nested values and arrays', () => {
     const input = { numbers: [NaN, Infinity, -Infinity, -0], list: [1, 'x', false], nested: { ok: true, text: 'héllo' } };
@@ -49,16 +49,30 @@ describe('binary object codec', () => {
     expect(output.numbers[2]).toBe(-Infinity);
     expect(Object.is(output.numbers[3], -0)).toBe(true);
   });
-  it('round-trips collections in tuple mode', () => {
-    const input = [{ id: 1, name: 'A', active: true }, { id: 2, name: 'B', active: false }];
-    expect(decodeMany<User>(encodeMany(input, { mode: 'tuples' }))).toEqual(input);
-  });
-  it('round-trips collections in column mode', () => {
-    const input = [{ id: 1, name: 'A', active: true }, { id: 2, name: 'B', active: false }];
-    expect(decodeMany<User>(encodeMany(input, { mode: 'columns' }))).toEqual(input);
-  });
-  it('supports empty collections in column mode', () => {
-    expect(decodeMany<User>(encodeMany([], { mode: 'columns' }))).toEqual([]);
+  it('round-trips root arrays', () => {
+    const sparse = new Array(3);
+    sparse[0] = 'a';
+    sparse[2] = 'c';
+    const samples: unknown[][] = [
+      [],
+      [1, 2, 3],
+      ['a', 'b'],
+      [true, false],
+      [1, 2.5, -0, NaN, Infinity],
+      [null, undefined, 2n, Symbol.for('s'), new Date(0), new Map([['k', 1]]), new Set([1n])],
+      [1, 'x', false, null, undefined, { nested: [1, 2] }],
+      [{ id: 1, name: 'A' }, { id: 2, name: 'B' }],
+      [{ id: 1 }, { name: 'B' }],
+      [{}, {}],
+      [[1, 2], [3]],
+      sparse,
+    ];
+    for (const sample of samples) {
+      expect(decode(encode(sample))).toEqual(sample);
+      expect(decode<unknown[]>(encodeFast(sample))).toEqual(sample);
+    }
+    expect(() => decodeFastMany(encode([1, 2, 3]))).toThrowError(/objects/);
+    expect(decodeFastMany(encode([{ id: 1 }, { id: 2 }]))).toEqual([{ id: 1 }, { id: 2 }]);
   });
   it('rejects truncated data', () => {
     const bytes = new Uint8Array(encode({ x: 1 }));
@@ -189,14 +203,14 @@ describe('binary object codec', () => {
         1, 0, 0, 0,
         3, 0, 0, 0,
       ]);
-      const out = decodeMany<Record<string, unknown>>(frame);
+      const out = decodeFastMany(frame);
       expect(Object.getPrototypeOf(out[0])).toBe(Object.prototype);
       expect(Object.hasOwn(out[0]!, '__proto__')).toBe(true);
       expect(out[0]!['__proto__']).toBe(3);
     });
     it('round-trips collections with inferred fields when the first row is missing keys', () => {
       const input: Record<string, unknown>[] = [{ a: 1, b: 'x' }, { a: 2 }];
-      expect(decodeMany(encodeMany(input, { mode: 'columns' }))).toEqual(input);
+      expect(decodeFastMany(encodeFastMany(input))).toEqual(input);
     });
     it('rejects unknown header field types', () => {
       expect(() => decode(new Uint8Array([15, 0x61, 0, 0]))).toThrowError(/Unknown field type/);
@@ -217,8 +231,8 @@ describe('binary object codec', () => {
         label: i % 3 === 0 ? `item-${i}` : `café-${i}`,
         mixed: i % 2 === 0 ? i : `s-${i}`,
       }));
-      const bytes = encodeMany(rows, { mode: 'columns' });
-      const out = decodeMany(bytes);
+      const bytes = encodeFastMany(rows);
+      const out = decodeFastMany(bytes);
       expect(out).toHaveSize(rows.length);
       for (let i = 0; i < rows.length; i++) {
         expect(out[i]!.id).toBe(rows[i]!.id);
@@ -289,9 +303,7 @@ describe('binary object codec', () => {
       expect(Object.is(out.mixed[0], -0)).toBe(true);
 
       const rows = Array.from({ length: 5 }, (_, i) => ({ id: i, score: i === 1 ? -0 : i }));
-      const colOut = decodeMany<{ id: number; score: number }>(
-        encodeMany(rows, { mode: 'columns' }),
-      );
+      const colOut = decodeFastMany(encodeFastMany(rows)) as Array<{ id: number; score: number }>;
       expect(Object.is(colOut[1]!.score, -0)).toBe(true);
     });
 

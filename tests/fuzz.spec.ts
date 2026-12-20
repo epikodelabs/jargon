@@ -596,7 +596,7 @@ describe('seeded fuzz properties', () => {
         for (let i = 0; i < 4097; i++) o[`f${i}`] = i;
         encodeFast(o);
       }],
-      ['array as root', () => encodeFast([1, 2] as unknown as Obj)],
+      ['number root', () => encodeFast(42 as unknown as Obj)],
       ['null root', () => encodeFast(null as unknown as Obj)],
     ];
 

@@ -4,7 +4,7 @@
 
 ## 1. Overview
 
-Jargon is a self-describing binary format for JavaScript objects and collections of objects. Every frame carries its own field names and value types, so a decoder needs no schema, registry, or out-of-band configuration. The format has no version byte, no magic number, no length prefix, and no checksum. A frame is valid if and only if it parses completely under the grammar below and consumes every input byte.
+Jargon is a self-describing binary format for JavaScript objects, arrays, and collections of objects. Every frame carries its own field names and value types, so a decoder needs no schema, registry, or out-of-band configuration. The format has no version byte, no magic number, no length prefix, and no checksum. A frame is valid if and only if it parses completely under the grammar below and consumes every input byte.
 
 This document specifies the **wire format** only.
 
@@ -19,14 +19,15 @@ This document specifies the **wire format** only.
 
 ## 2. Frame types
 
-There are two top-level frame kinds. Object frames begin with an object header. Collection frames use either a flat row header or the `00 FE` escape prefix described in section 6. The `00 FE 01` form is not a separate grammar: it is the byte-level representation of array kind 1 and is decoded by the composite-row fast path.
+There are three top-level frame kinds. Object frames begin with an object header. Array frames and collection frames use the `00 FE` escape prefix described in section 6, followed by an array body (section 5); collection frames may instead use a flat row header. The `00 FE 01` form is not a separate grammar: it is the byte-level representation of array kind 1 and is decoded by the composite-row fast path.
 
 | Frame | Produced by | Contents |
 | --- | --- | --- |
 | **Object frame** | `encode`, `encodeFast` | one root object: `header` then `payload` |
-| **Collection frame** | `encodeMany`, `encodeFastMany` | an ordered list of root objects |
+| **Array frame** | `encode`, `encodeFast` | a root array: `00 FE` then an array body (section 5) |
+| **Collection frame** | `encodeFastMany` | an ordered list of root objects (section 6) |
 
-A decoder MUST know which kind it is decoding; the API (`decode` vs `decodeMany`) selects it. The root of an object frame MUST be a non-null object record, not an array, `Date`, `Map`, `Set`, or typed array. Objects with custom prototypes are serialized by their own enumerable string-keyed properties; prototype identity is not preserved. A root `ArrayBuffer`, `DataView`, `WeakMap`, `WeakSet`, or `WeakRef` is not specially tagged and, like other ordinary objects, has no serialized data unless it exposes own enumerable string-keyed properties.
+A decoder MUST know which kind it is decoding; the API selects it. The single-value APIs (`decode`, `decodeFast`) accept object frames and array frames; the collection API (`decodeFastMany`) accepts only collection frames whose elements are non-null, non-array objects. The root of an object frame MUST be a non-null object record, not an array, `Date`, `Map`, `Set`, or typed array. Objects with custom prototypes are serialized by their own enumerable string-keyed properties; prototype identity is not preserved. A root `ArrayBuffer`, `DataView`, `WeakMap`, `WeakSet`, or `WeakRef` is not specially tagged and, like other ordinary objects, has no serialized data unless it exposes own enumerable string-keyed properties.
 
 ## 3. Object frame
 
@@ -227,9 +228,9 @@ Sparse array holes are encoded as explicit `undefined` elements (tag 8). Nesting
 09 00 01 00 02        bigint 2n
 ```
 
-## 6. Collection frames
+## 6. Collection and array frames
 
-A collection frame encodes a list of root objects. The reference encoder emits three layouts. A decoder selects them by the first bytes of the input:
+A collection frame encodes a list of root objects for `encodeFastMany`. An array frame encodes a root array for `encode` / `encodeFast` (section 6.4) and shares the `00 FE` prefix and generic form with collection frames. The reference encoder emits three collection layouts. A decoder selects them by the first bytes of the input:
 
 1. If the input starts with `00 fe 01`, it is the **shared-header/composite form** (6.2). The third byte is array kind `1`; this is byte-for-byte the same structure as a generic array body of kind 1, not a distinct frame prefix.
 2. Otherwise, if it starts with `00 fe`, it is the **generic form** (6.3), whose array kind is `0` or `2`.
@@ -268,11 +269,19 @@ This is the kind-1 shared-header array layout with the leading `00 FE` collectio
 generic-frame = %x00 %xfe array
 ```
 
-The two-byte prefix is followed by an array body (section 5). Kind 0 and kind 2 use this generic path. Kind 1 has the same bytes and semantics as the shared-header/composite form in 6.2, so it is dispatched through that specialized path. This form is used for rows that do not share one layout, rows with zero fields, or rows whose fields carry no payload (all `null` or `undefined`). A decoder MUST verify that the result contains only non-null, non-array objects; kind 2 elements are parsed as object records directly, while kind 0 elements are checked after decoding.
+The two-byte prefix is followed by an array body (section 5). Kind 0 and kind 2 use this generic path. Kind 1 has the same bytes and semantics as the shared-header/composite form in 6.2, so it is dispatched through that specialized path. This form is used for rows that do not share one layout, rows with zero fields, or rows whose fields carry no payload (all `null` or `undefined`). A collection decoder (`decodeFastMany`) MUST verify that the result contains only non-null, non-array objects; kind 2 elements are parsed as object records directly, while kind 0 elements are checked after decoding.
 
 The reference encoder never emits an empty-header flat frame with a non-zero count. The canonical empty collection is exactly `00 00 00 00 00`; therefore `00 FE` is reserved as the generic collection escape in valid v1 output.
 
-Options `mode: 'tuples'` and `mode: 'columns'` are accepted for compatibility and have no effect: collection frames are always row-oriented. `omitFieldNames` is rejected.
+### 6.4 Array frames
+
+```
+array-frame = %x00 %xfe array
+```
+
+An array frame encodes a root array produced by `encode` / `encodeFast`. Its bytes are identical to the generic collection frame form: the `00 FE` prefix followed by an array body using the selection rules in section 5.5 (kinds 0 to 3). The single-value decoders (`decode`, `decodeFast`) return any array body without the object-only restriction of collection decoders. A root array of objects is also a valid generic collection frame because its elements are objects; root arrays containing primitives are not valid `decodeFastMany` inputs.
+
+Example: `[1, 2, 3]` encodes as `00 fe 03 02 03000000 01000000 02000000 03000000` (array frame prefix, kind 3 packed i32, element type i32, count 3, then the three i32 values).
 
 ## 7. Decoding and validation requirements
 
@@ -310,7 +319,7 @@ Exceeding an encode limit throws `RangeError` (depth, count, BigInt) or an error
 
 ### 8.2 Caller-supplied encode limits
 
-The public `encode` and `encodeMany` APIs accept optional `options.limits` (`EncodeLimits`). When supplied, the reference API merges it with `defaultEncodeLimits`, validates the resulting values before encoding, and validates the produced frame against those bounds before returning. `encodeFast`, `encodeFastMany`, `decode`, `decodeMany`, `decodeFast`, and `decodeFastMany` do not accept caller limits.
+The public `encode` API accepts optional `options.limits` (`EncodeLimits`). When supplied, the reference API merges it with `defaultEncodeLimits`, validates the resulting values before encoding, and validates the produced frame against those bounds before returning. `encodeFast`, `encodeFastMany`, `decode`, `decodeFast`, and `decodeFastMany` do not accept caller limits.
 
 | Limit | Default |
 | --- | --- |
@@ -320,7 +329,7 @@ The public `encode` and `encodeMany` APIs accept optional `options.limits` (`Enc
 | `maxStringBytes` | 65,535 (max `str16` encoded byte length), per individual field name, string value, or symbol byte sequence |
 | `maxFields` | 4,096 |
 
-`maxStringBytes` is a per-item ceiling (up to 65,535 bytes), not a cumulative string budget. `maxBytes` is the total encoded-frame ceiling. Invalid limit values (including `maxStringBytes > 65,535`) throw `BinaryCodecError` before encoding. When no limits are supplied, the public API skips the limit check and applies the implementation's fixed format caps; it does not implicitly enforce the caller-limit defaults (including the 64 MiB `maxBytes` ceiling).
+`maxStringBytes` is a per-item ceiling (up to 65,535 bytes), not a cumulative string budget. `maxBytes` is the total encoded-frame ceiling. Invalid limit values (including `maxStringBytes > 65,535`) throw `BinaryCodecError` before encoding. When no limits are supplied, the public API skips the limit check and applies the implementation's fixed format caps; it does not implicitly enforce the caller-limit defaults (including the 64 MiB `maxBytes` ceiling). `encode` rejects `omitFieldNames`.
 
 ## 9. Extensibility and versioning
 
@@ -329,7 +338,7 @@ The format has no in-band version. The v1 fixtures in section 10 are frozen: all
 - value type tags 15 to 255
 - array kinds 4 to 255 and array element types other than 1 to 4
 - symbol kinds 4 to 255 and typed-array subtypes 11 to 255
-- collection-frame prefixes `00 fe xx` for `xx` other than the array kinds and `01`
+- collection-frame prefixes `00 fe xx` for `xx` other than the array kinds and `01` (array frames may use any array kind; collection frames are restricted to the object array layouts in section 6)
 
 Any change that alters the bytes of an existing fixture is a breaking change and requires a new framing discriminator. A decoder MUST NOT guess a format version from payload contents or silently reinterpret a v1 tag.
 
@@ -344,6 +353,8 @@ These are the frozen fixtures from `tests/compatibility.spec.ts`.
 **Array:** `{ vals: [null, true, -2, 1.5, 'x', 2n] }`
 
 `0676616c730000000600000007010102feffffff03000000000000f83f040100780900010002`
+
+The collection vectors below are collection frames emitted by `encodeFastMany`:
 
 **Collection:** `[{ id: 1, name: 'A' }, { id: 2, name: 'B' }]`
 
@@ -371,7 +382,7 @@ Breakdown of the payload after the header:
 
 ## 11. Security considerations
 
-The decoder checks counts against fixed caps and conservative minimum encoded sizes before allocating collection results. In particular, a non-empty kind-1 array cannot use a zero-payload shared header to allocate rows. Producers can supply `maxBytes`, `maxDepth`, `maxCollectionLength`, `maxStringBytes`, and `maxFields` via `encode` / `encodeMany` `options.limits` (section 8.2). The `maxStringBytes` budget is per item, not cumulative. Cached header and decoder state in the reference implementation is bounded (256 entries each). Getters on source objects run during encoding in field order; the reference encoder isolates reentrant encoding and rejects type or prototype drift between its scan and write passes. It also rejects field-name collisions caused by UTF-8 replacement of lone surrogates, so it does not emit duplicate normalized header names.
+The decoder checks counts against fixed caps and conservative minimum encoded sizes before allocating collection results. In particular, a non-empty kind-1 array cannot use a zero-payload shared header to allocate rows. Producers can supply `maxBytes`, `maxDepth`, `maxCollectionLength`, `maxStringBytes`, and `maxFields` via `encode`'s `options.limits` (section 8.2). The `maxStringBytes` budget is per item, not cumulative. Cached header and decoder state in the reference implementation is bounded (256 entries each). Getters on source objects run during encoding in field order; the reference encoder isolates reentrant encoding and rejects type or prototype drift between its scan and write passes. It also rejects field-name collisions caused by UTF-8 replacement of lone surrogates, so it does not emit duplicate normalized header names.
 
 ## 12. Conformance clarifications
 
@@ -379,7 +390,7 @@ The following implementation details are normative for this v1 reference impleme
 
 1. **NUL and surrogate field names.** The encoder rejects `U+0000` in a field name. Lone UTF-16 surrogates are encoded as `U+FFFD`; if that normalization makes two distinct keys identical on the wire, encoding MUST fail. The decoder rejects duplicate decoded names.
 2. **Non-canonical array layouts.** Decoders accept the defined array kinds subject to their structural constraints; they do not require an incoming array to use the exact layout the reference encoder would have selected. Kind 1 with a non-zero count MUST have at least one payload-bearing field. Kind 3 is limited to bool, i32, f64, and string elements.
-3. **Depth accounting.** In the caller-limit frame check, an object-frame root starts at depth 0; each nested object, array, map, or set increments depth by one. A flat/composite collection's row header is the collection root record, so composite values in a row start at depth 1. A generic collection contains an array body, which itself occupies one depth level; its object rows are nested array elements. The unguarded decoder's hard cap counts decoded composite containers starting at 1, including the top-level object or collection array. Thus the caller-supplied `maxDepth` and the implementation hard cap use different origins; they are not numerically interchangeable.
+3. **Depth accounting.** In the caller-limit frame check, an object-frame root or array-frame root starts at depth 0; each nested object, array, map, or set increments depth by one. A root array's elements are at depth 1; for a kind-1 object array the shared header is decoded as part of the array root and row field values are at depth 1. The unguarded decoder's hard cap counts decoded composite containers starting at 1, including the top-level object or array. Thus the caller-supplied `maxDepth` and the implementation hard cap use different origins; they are not numerically interchangeable.
 4. **Empty nested arrays.** An empty array is kind 0. Kind-1 arrays with zero rows may be decoded, but the reference encoder does not select kind 1 for an empty array. Kind-1 arrays with one or more rows require at least one payload-bearing header field.
 5. **Field-name and string budgets.** `maxStringBytes` is checked per field name, string value, or symbol description/key during the encode limits check. It is not a cumulative budget. The `str16` value and symbol encodings independently impose their 65,535-byte wire limits; NUL-terminated field names do not have a 16-bit length field.
 

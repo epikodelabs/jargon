@@ -1,4 +1,4 @@
-import { BinaryCodecError, decodeFast, decodeFastMany, encodeFast, encodeFastCopy, encodeFastMany } from './codec.js';
+import { BinaryCodecError, decodeFast, encodeFast, encodeFastCopy } from './codec.js';
 
 export { BinaryCodecError };
 export interface EncodeLimits {
@@ -33,26 +33,16 @@ function resolveEncodeLimits(limits: Partial<EncodeLimits>): EncodeLimits {
   validateEncodeLimits(resolved);
   return resolved;
 }
-export type CollectionMode = 'tuples' | 'columns';
 export interface EncodeOptions<T extends object> {
   omitFieldNames?: boolean;
   limits?: Partial<EncodeLimits>;
 }
-export interface EncodeManyOptions<T extends object> extends EncodeOptions<T> { mode?: CollectionMode; }
 
 function validateEncodeOptions(options?: EncodeOptions<object>): EncodeLimits | null {
   if (options?.omitFieldNames === true) {
     throw new BinaryCodecError('omitFieldNames is not supported by the field-header format');
   }
   return options?.limits !== undefined ? resolveEncodeLimits(options.limits) : null;
-}
-
-function validateManyOptions(options?: EncodeManyOptions<object>): EncodeLimits | null {
-  const limits = validateEncodeOptions(options);
-  if (options?.mode !== undefined && options.mode !== 'tuples' && options.mode !== 'columns') {
-    throw new BinaryCodecError(`Unknown collection mode: ${String(options.mode)}`);
-  }
-  return limits;
 }
 
 const T_BOOL = 1;
@@ -80,7 +70,7 @@ function typesHavePayload(types: readonly number[]): boolean {
   return false;
 }
 
-function applyEncodeLimits(u8: Uint8Array, l: EncodeLimits, many: boolean): void {
+function applyEncodeLimits(u8: Uint8Array, l: EncodeLimits, isArray: boolean): void {
   if (u8.byteLength > l.maxBytes) throw new BinaryCodecError('Encoded value exceeds maxBytes');
   const len = u8.byteLength;
   let pos = 0;
@@ -278,54 +268,34 @@ function applyEncodeLimits(u8: Uint8Array, l: EncodeLimits, many: boolean): void
     throw new BinaryCodecError(`Unknown array kind: ${kind}`);
   }
 
-  if (many && len >= 2 && u8[0] === 0 && u8[1] === 0xfe) {
+  if (isArray) {
+    if (len < 2 || u8[0] !== 0 || u8[1] !== 0xfe) throw new BinaryCodecError('Invalid array frame');
     pos = 2;
     scanArray(0);
-  } else if (many) {
-    const types = scanHeader();
-    const count = readCount();
-    for (let r = 0; r < count; r++) {
-      for (const type of types) scanValue(type, 1);
-    }
   } else {
     scanObject(0);
   }
   if (pos !== len) throw new BinaryCodecError('Unexpected trailing bytes');
 }
 
-function asRecord(value: object): Record<string, unknown> {
-  return value as Record<string, unknown>;
+function asRecord(value: object): Record<string, unknown> | readonly unknown[] {
+  return value as Record<string, unknown> | readonly unknown[];
 }
 
-/** Encodes a single object with the field-header format into an independent Uint8Array view. */
+/** Encodes a single object or root array with the field-header format into an independent Uint8Array view. */
 export function encode<T extends object>(value: T, options?: EncodeOptions<T>): Uint8Array {
   const limits = validateEncodeOptions(options);
   if (limits === null) return encodeFastCopy(asRecord(value));
   const bytes = encodeFast(asRecord(value));
-  applyEncodeLimits(bytes, limits, false);
+  applyEncodeLimits(bytes, limits, Array.isArray(value));
   return bytes.slice();
 }
 
-/** Decodes a single object from the field-header format. */
+/** Decodes a single object or root array from the field-header format. */
 export function decode<T extends object = Record<string, unknown>>(
   input: ArrayBuffer | Uint8Array,
 ): T {
-  return decodeFast(input) as T;
-}
-
-/** Encodes a collection with the field-header format into an exact-sized ArrayBuffer. */
-export function encodeMany<T extends object>(values: readonly T[], options?: EncodeManyOptions<T>): ArrayBuffer {
-  const limits = validateManyOptions(options);
-  const bytes = encodeFastMany(values as readonly Record<string, unknown>[]);
-  if (limits !== null) applyEncodeLimits(bytes, limits, true);
-  return bytes.slice().buffer as ArrayBuffer;
-}
-
-/** Decodes a collection from the field-header format. */
-export function decodeMany<T extends object = Record<string, unknown>>(
-  input: ArrayBuffer | Uint8Array,
-): T[] {
-  return decodeFastMany(input) as T[];
+  return decodeFast<T>(input);
 }
 
 // Low-level fast paths are public for benchmarks and advanced callers.

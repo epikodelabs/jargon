@@ -3,9 +3,7 @@
 import {
   BinaryCodecError,
   decode,
-  decodeMany,
   encode,
-  encodeMany,
 } from '../src/index.js';
 
 describe('cross-runtime behavior', () => {
@@ -72,9 +70,9 @@ describe('cross-runtime behavior', () => {
       { id: 2, values: [4], meta: new Set([true, null]) },
       { id: 3, values: [], meta: { ok: false } },
     ];
-    const first = encodeMany(rows);
+    const first = encode(rows);
     for (let pass = 0; pass < 3; pass++) {
-      const out = decodeMany<{ id: number; values: number[]; meta: unknown }>(encodeMany(rows));
+      const out = decode<Array<{ id: number; values: number[]; meta: unknown }>>(encode(rows));
       expect(out).toHaveSize(3);
       expect(out[0]!.id).toBe(1);
       expect(out[0]!.values).toEqual([1, 2, 3]);
@@ -82,7 +80,7 @@ describe('cross-runtime behavior', () => {
       expect((out[0]!.meta as Map<string, bigint>).get('a')).toBe(1n);
       expect(out[1]!.meta).toBeInstanceOf(Set);
       expect(out[2]!.values).toEqual([]);
-      expect([...new Uint8Array(encodeMany(rows))]).toEqual([...new Uint8Array(first)]);
+      expect([...encode(rows)]).toEqual([...first]);
     }
   });
 

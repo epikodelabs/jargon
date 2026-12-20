@@ -1925,11 +1925,36 @@ function encodeFastCore(value: Record<string, unknown>): Uint8Array { // NOSONAR
   return new Uint8Array(state.ab, 0, hp + pp);
 }
 
-export function encodeFast(value: Record<string, unknown>): Uint8Array {
-  if (encodeActive) return withIsolatedEncodeState(() => encodeFastCore(value));
+function encodeArrayRoot(value: readonly unknown[]): Uint8Array {
+  state.depth = 0;
+  state.pos = 0;
+  ensure(2);
+  state.buf[0] = 0;
+  state.buf[1] = 0xfe;
+  state.pos = 2;
+  writeArray(value);
+  return new Uint8Array(state.ab, 0, state.pos);
+}
+
+function encodeArrayRootLen(value: readonly unknown[]): number {
+  state.depth = 0;
+  state.pos = 0;
+  ensure(2);
+  state.buf[0] = 0;
+  state.buf[1] = 0xfe;
+  state.pos = 2;
+  writeArray(value);
+  return state.pos;
+}
+
+export function encodeFast(value: Record<string, unknown> | readonly unknown[]): Uint8Array {
+  if (encodeActive) {
+    return withIsolatedEncodeState(() =>
+      Array.isArray(value) ? encodeArrayRoot(value) : encodeFastCore(value as Record<string, unknown>));
+  }
   encodeActive = true;
   try {
-    return encodeFastCore(value);
+    return Array.isArray(value) ? encodeArrayRoot(value) : encodeFastCore(value as Record<string, unknown>);
   } finally {
     encodeActive = false;
   }
@@ -1986,11 +2011,13 @@ function copyStateBufToOwned(len: number): Uint8Array {
 }
 
 /** Encodes a single object directly into an independent Uint8Array without an intermediate subarray view. */
-export function encodeFastCopy(value: Record<string, unknown>): Uint8Array {
-  if (encodeActive) return withIsolatedEncodeState(() => copyStateBufToOwned(encodeFastCoreLen(value)));
+export function encodeFastCopy(value: Record<string, unknown> | readonly unknown[]): Uint8Array {
+  const encodeLen = (): number =>
+    Array.isArray(value) ? encodeArrayRootLen(value) : encodeFastCoreLen(value as Record<string, unknown>);
+  if (encodeActive) return withIsolatedEncodeState(() => copyStateBufToOwned(encodeLen()));
   encodeActive = true;
   try {
-    return copyStateBufToOwned(encodeFastCoreLen(value));
+    return copyStateBufToOwned(encodeLen());
   } finally {
     encodeActive = false;
   }
@@ -3427,13 +3454,24 @@ function decodeFastSlow(u8: Uint8Array): Record<string, unknown> {
   return out;
 }
 
-export function decodeFast(input: Uint8Array | ArrayBuffer): Record<string, unknown> {
+function decodeFastRootArray(u8: Uint8Array): unknown[] {
+  decState.depth = 0;
+  decState.pos = 2;
+  const out = readArrayAt(u8);
+  if (decState.pos !== u8.byteLength) throwTrailing();
+  return out;
+}
+
+export function decodeFast<T = Record<string, unknown>>(input: Uint8Array | ArrayBuffer): T {
   const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (u8.byteLength >= 2 && u8[0] === 0 && u8[1] === 0xfe) {
+    return decodeFastRootArray(u8) as T;
+  }
   decState.depth = 0;
   const decA = decSlotA;
   if (decA !== null) {
     const out = decA(u8);
-    if (out !== null) return out;
+    if (out !== null) return out as T;
   }
   const decB = decSlotB;
   if (decB !== null && decB !== decA) {
@@ -3441,10 +3479,10 @@ export function decodeFast(input: Uint8Array | ArrayBuffer): Record<string, unkn
     if (out !== null) {
       decSlotA = decB;
       decSlotB = decA;
-      return out;
+      return out as T;
     }
   }
-  return decodeFastSlow(u8);
+  return decodeFastSlow(u8) as T;
 }
 
 interface ManyDecoderEntry {

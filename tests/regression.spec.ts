@@ -9,7 +9,7 @@
 //   4. reentrant encoding from getters is isolated from the outer encode state
 
 import { decodeFast, decodeFastMany, encodeFast, encodeFastMany } from '../src/codec.js';
-import { decode, decodeMany, encode, encodeMany } from '../src/index.js';
+import { decode, encode } from '../src/index.js';
 
 function withProtoPollution<T>(key: string, value: unknown, fn: () => T): T {
   Object.defineProperty(Object.prototype, key, {
@@ -349,7 +349,7 @@ describe('EncodeLimits validation', () => {
     ];
     for (const limits of badLimits) {
       expect(() => encode(single, { limits })).toThrowError(/Invalid .* limit/);
-      expect(() => encodeMany(many, { limits })).toThrowError(/Invalid .* limit/);
+      expect(() => encode(many, { limits })).toThrowError(/Invalid .* limit/);
     }
   });
 });
@@ -440,7 +440,7 @@ describe('kind-1 array payload validation', () => {
 
     const composite = new Uint8Array([0, 0xfe, 1, 7, 120, 0, 0, 1, 0, 0, 0]);
     expect(() => decodeFastMany(composite)).toThrowError(/payload-bearing/);
-    expect(() => decodeMany(composite)).toThrowError(/payload-bearing/);
+    expect(() => decode(composite)).toThrowError(/payload-bearing/);
   });
 
   it('accepts zero-row kind-1 arrays and payload-bearing non-empty kind-1 arrays', () => {

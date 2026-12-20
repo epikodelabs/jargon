@@ -590,4 +590,31 @@ describe('field-header encoder', () => {
     new DataView(inflated.buffer).setUint32(11, 1_000_000, true);
     expect(() => decodeFastMany(inflated)).toThrowError(/remaining input/);
   });
+
+  it('round-trips root arrays through fast paths and rejects malformed array frames', () => {
+    const samples: unknown[][] = [
+      [],
+      [1, 2, 3],
+      ['a', 'b'],
+      [true, false],
+      [1, 'x', null, undefined],
+      [{ a: 1 }, { a: 2 }],
+      [{ a: 1 }, { b: 2 }],
+      [[1, 2], [3]],
+    ];
+    for (const sample of samples) {
+      for (let pass = 0; pass < 3; pass++) {
+        const frame = encodeFast(sample).slice();
+        expect(frame[0]).toBe(0);
+        expect(frame[1]).toBe(0xfe);
+        expect(decodeFast<unknown[]>(frame)).toEqual(sample);
+        expect(decodeFast<unknown[]>(new Uint8Array(frame).buffer)).toEqual(sample);
+      }
+    }
+    expect(() => decodeFast(new Uint8Array([0, 0xfe]))).toThrowError(/array kind/i);
+    expect(() => decodeFast(new Uint8Array([0, 0xfe, 0, 0, 0, 0, 0, 1]))).toThrowError(/trailing/);
+    expect(() => decodeFast(new Uint8Array([0, 0xfe, 3, 4, 0x40, 0x42, 0x0f, 0x00]))).toThrowError();
+    expect(() => decodeFastMany(encodeFast([1, 2, 3]))).toThrowError(/objects/);
+    expect(decodeFastMany(encodeFast([{ a: 1 }, { a: 2 }]))).toEqual([{ a: 1 }, { a: 2 }]);
+  });
 });
