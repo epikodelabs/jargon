@@ -1,6 +1,6 @@
 {
   "name": "@epikodelabs/jargon",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "Dependency-free, self-describing binary format for JavaScript objects and collections.",
   "license": "MIT",
