@@ -4,10 +4,8 @@ import {
   BinaryCodecError,
   decode,
   decodeFast,
-  decodeFastMany,
   encode,
   encodeFast,
-  encodeFastMany,
 } from '../src/index.js';
 
 describe('supported value round-trip guarantees', () => {
@@ -246,7 +244,7 @@ describe('supported value round-trip guarantees', () => {
     const frame = encode(rows);
     expect([...frame]).toEqual([...encodeFast(rows)]);
     expect(decode<typeof complete[]>(encode(rows, { limits: {} }))).toEqual(decode<typeof complete[]>(frame));
-    expect(decodeFastMany(encodeFastMany(rows))).toEqual(decode<typeof complete[]>(frame));
+    expect(decodeFast<typeof complete[]>(encodeFast(rows))).toEqual(decode<typeof complete[]>(frame));
 
     for (const bad of [{ maxBytes: Number.NaN }, { maxDepth: -1 }, { maxCollectionLength: Infinity }, { maxStringBytes: 1.5 }, { maxFields: Number.NaN }]) {
       expect(() => encode(complete, { limits: bad })).toThrowError(BinaryCodecError);

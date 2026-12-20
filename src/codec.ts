@@ -329,7 +329,6 @@ function refreshProtoDirty(): void {
 }
 
 type GeneratedEncoder = (value: Record<string, unknown>) => boolean;
-type GeneratedManyEncoder = (rows: readonly Record<string, unknown>[]) => boolean;
 
 interface Shape {
   readonly keys: readonly string[];
@@ -342,8 +341,6 @@ interface Shape {
   /** Row encoder without the per-row key check; only for callers that just
    * validated every row's own-key sequence (writeArray homogeneous path). */
   encodeRowTrusted: GeneratedEncoder | null;
-  encodeMany: GeneratedManyEncoder | null;
-  encodeManyValidated: GeneratedManyEncoder | null;
   uses: number;
 }
 
@@ -672,8 +669,6 @@ function buildShape(keys: readonly string[], types: readonly number[], prebuiltH
       encodeNested: null,
       encodeRow: null,
       encodeRowTrusted: null,
-      encodeMany: null,
-      encodeManyValidated: null,
       uses: 0,
     };
   }
@@ -691,8 +686,6 @@ function buildShape(keys: readonly string[], types: readonly number[], prebuiltH
     encodeNested: null,
     encodeRow: null,
     encodeRowTrusted: null,
-    encodeMany: null,
-    encodeManyValidated: null,
     uses: 0,
   };
 }
@@ -1044,56 +1037,6 @@ ${fields}
       writeMap, writeSet, writeTypedArray, isTypedArrayValue, shape.header, keys,
       writeObjectFast, writeArray, Object.getPrototypeOf, OBJ_PROTO, getLastNestedEnc,
     ) as GeneratedEncoder;
-  } catch {
-    return null;
-  }
-}
-
-function compileManyEncoder(shape: Shape, validate: boolean): GeneratedManyEncoder | null {
-  const { keys, types, header, composite } = shape;
-  // Field-level validation is always emitted: a row getter can drift between
-  // inferManyShape()'s scan and this write, and unvalidated fixed-size writes
-  // would silently embed wrong bytes. The validate=false variant only skips the
-  // per-row key/proto walk and the pollution probe, which inferManyShape() already
-  // covered; its caller still has to reset state.pos when it returns false.
-  const { code: fields, fixedBytes, stringCount, nestedSlots } = buildFieldCode(keys, types, true);
-  const prefixOffset = composite ? 3 : 0;
-  const base = prefixOffset + header.byteLength + 4;
-  const minRow = fixedBytes + stringCount * 2;
-  const headerWrite = buildHeaderWriteCode(header, composite);
-  const compositePrefix = composite
-    ? `  buf[0] = 0; buf[1] = 0xfe; buf[2] = 1;\n  let p = 3;\n${headerWrite}\n  dv.setUint32(${3 + header.byteLength}, count, true);\n  p = ${base};`
-    : `${headerWrite}\n  dv.setUint32(${header.byteLength}, count, true);\n  let p = ${base};`;
-  const rowGuard = validate
-    ? `    if (o === null || typeof o !== "object" || Array.isArray(o)) return false;\n${buildKeyCheckCode(keys, '    ')}`
-    : '';
-  const source = `"use strict";
-${nestedSlotDecls(nestedSlots)}return function encodeMany(rows) {
-  const count = rows.length;
-  let buf = state.buf;
-  let dv = state.dv;
-  if (${base} > buf.byteLength) { grow(0, ${base}); buf = state.buf; dv = state.dv; }
-${compositePrefix}
-  let v;
-  for (let r = 0; r < count; r++) {
-    const o = rows[r];
-${rowGuard}
-    if (${minRow} > 0 && p + ${minRow} > buf.byteLength) { grow(p, p + ${minRow}); buf = state.buf; dv = state.dv; }
-${fields}
-  }
-  state.pos = p;
-  return true;
-};`;
-  try {
-    return new Function( // NOSONAR: field names are escaped
-      'state', 'grow', 'writeStr', 'writeStrNative', 'writeStrUtf8', 'writeBigInt', 'writeSymbol',
-      'writeMap', 'writeSet', 'writeTypedArray', 'isTypedArray', 'header', 'keys',
-      'writeObjectFast', 'writeArray', 'getProto', 'objProto', 'getLastNestedEnc', source,
-    )( // NOSONAR: field names are escaped
-      state, grow, writeStr, writeStrNative, writeStrUtf8, writeBigInt, writeSymbol,
-      writeMap, writeSet, writeTypedArray, isTypedArrayValue, header, keys,
-      writeObjectFast, writeArray, Object.getPrototypeOf, OBJ_PROTO, getLastNestedEnc,
-    ) as GeneratedManyEncoder;
   } catch {
     return null;
   }
@@ -1747,10 +1690,12 @@ function withIsolatedEncodeState<T>(run: () => T): T {
   }
 }
 
-function encodeFastCore(value: Record<string, unknown>): Uint8Array { // NOSONAR: hot-path state machine
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+function encodeFastCore(value: Record<string, unknown> | readonly unknown[]): Uint8Array { // NOSONAR: hot-path state machine
+  if (value === null || typeof value !== 'object') {
     throw new TypeError('Expected a plain object');
   }
+  if (Array.isArray(value)) return encodeArrayRoot(value);
+  value = value as Record<string, unknown>;
   state.depth = 0;
   const proto = Object.getPrototypeOf(value);
   if (proto !== OBJ_PROTO && proto !== null) {
@@ -1761,12 +1706,12 @@ function encodeFastCore(value: Record<string, unknown>): Uint8Array { // NOSONAR
   }
   {
     const fnA = encSlotA;
-    if (fnA !== null && fnA(value)) {
+    if (fnA?.(value)) {
       if (Object.getPrototypeOf(value) !== proto) throw new TypeError('Object prototype changed during encoding');
       return new Uint8Array(state.ab, 0, state.pos);
     }
     const fnB = encSlotB;
-    if (fnB !== null && fnB !== fnA && fnB(value)) {
+    if (fnB !== fnA && fnB?.(value)) {
       if (Object.getPrototypeOf(value) !== proto) throw new TypeError('Object prototype changed during encoding');
       encSlotA = fnB;
       encSlotB = fnA;
@@ -1871,7 +1816,7 @@ function encodeFastCore(value: Record<string, unknown>): Uint8Array { // NOSONAR
         if (hp + 2 + (kl - j) * 3 > cap) { grow(hp, hp + 2 + (kl - j) * 3); buf = state.buf; dv = state.dv; nbuf = state.nbuf; cap = buf.byteLength; }
         hp = writeNonAsciiKey(key, j, buf, hp);
         for (let k = j; k < kl; k++) {
-          hash = Math.imul(hash ^ key.charCodeAt(k), 0x85ebca6b);
+          hash = Math.imul(hash ^ key.charCodeAt(k), 0x85ebca6b); // NOSONAR: UTF-16 code-unit loop
         }
         break;
       }
@@ -1948,22 +1893,21 @@ function encodeArrayRootLen(value: readonly unknown[]): number {
 }
 
 export function encodeFast(value: Record<string, unknown> | readonly unknown[]): Uint8Array {
-  if (encodeActive) {
-    return withIsolatedEncodeState(() =>
-      Array.isArray(value) ? encodeArrayRoot(value) : encodeFastCore(value as Record<string, unknown>));
-  }
+  if (encodeActive) return withIsolatedEncodeState(() => encodeFastCore(value));
   encodeActive = true;
   try {
-    return Array.isArray(value) ? encodeArrayRoot(value) : encodeFastCore(value as Record<string, unknown>);
+    return encodeFastCore(value);
   } finally {
     encodeActive = false;
   }
 }
 
-function encodeFastCoreLen(value: Record<string, unknown>): number {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+function encodeFastCoreLen(value: Record<string, unknown> | readonly unknown[]): number {
+  if (value === null || typeof value !== 'object') {
     throw new TypeError('Expected a plain object');
   }
+  if (Array.isArray(value)) return encodeArrayRootLen(value);
+  value = value as Record<string, unknown>;
   state.depth = 0;
   const proto = Object.getPrototypeOf(value);
   if (proto !== OBJ_PROTO && proto !== null) {
@@ -2012,193 +1956,10 @@ function copyStateBufToOwned(len: number): Uint8Array {
 
 /** Encodes a single object directly into an independent Uint8Array without an intermediate subarray view. */
 export function encodeFastCopy(value: Record<string, unknown> | readonly unknown[]): Uint8Array {
-  const encodeLen = (): number =>
-    Array.isArray(value) ? encodeArrayRootLen(value) : encodeFastCoreLen(value as Record<string, unknown>);
-  if (encodeActive) return withIsolatedEncodeState(() => copyStateBufToOwned(encodeLen()));
+  if (encodeActive) return withIsolatedEncodeState(() => copyStateBufToOwned(encodeFastCoreLen(value)));
   encodeActive = true;
   try {
-    return copyStateBufToOwned(encodeLen());
-  } finally {
-    encodeActive = false;
-  }
-}
-
-function inferManyShape(rows: readonly Record<string, unknown>[]): { keys: string[]; types: number[] } | null { // NOSONAR: hot-path state machine
-  const first = rows[0];
-  if (first === null || first === undefined || typeof first !== 'object' || Array.isArray(first)) {
-    throw new TypeError('encodeFastMany() expects plain objects');
-  }
-  const keys: string[] = [];
-  const types: number[] = [];
-  for (const key in first) {
-    if (!Object.hasOwn(first, key)) continue;
-    keys.push(key);
-    types.push(valueType(first[key]));
-  }
-  const kLen = keys.length;
-  const rLen = rows.length;
-  for (let r = 1; r < rLen; r++) {
-    const row = rows[r];
-    if (row === null || row === undefined || typeof row !== 'object' || Array.isArray(row)) {
-      throw new TypeError('encodeFastMany() expects plain objects');
-    }
-    let i = 0;
-    for (const key in row) {
-      if (!Object.hasOwn(row, key)) continue;
-      if (i >= kLen || key !== keys[i]) return null;
-      const type = valueType(row[key]);
-      const current = types[i]!;
-      if (current !== type) {
-        if ((current === T_I32 || current === T_F64) && (type === T_I32 || type === T_F64)) {
-          types[i] = T_F64;
-        } else {
-          return null;
-        }
-      }
-      i++;
-    }
-    if (i !== kLen) return null;
-  }
-  return { keys, types };
-}
-
-let manyShapeA: Shape | null = null;
-let manyShapeB: Shape | null = null;
-let compositeShapeA: Shape | null = null;
-let compositeShapeB: Shape | null = null;
-
-/** Tries the cached homogeneous-object-array frame with composite fields in one validated pass. */
-function tryCompositeManyFrame(shape: Shape, values: readonly Record<string, unknown>[]): boolean {
-  const fn = shape.encodeRow ??= compileRowEncoder(shape);
-  if (fn === null) return false;
-  const header = shape.header;
-  const base = 3 + header.byteLength + 4;
-  state.pos = 0;
-  if (base > state.buf.byteLength) grow(0, base);
-  const buf = state.buf;
-  buf[0] = 0;
-  buf[1] = 0xfe;
-  buf[2] = 1;
-  buf.set(header, 3);
-  state.dv.setUint32(3 + header.byteLength, values.length, true);
-  state.pos = base;
-  for (let i = 0; i < values.length; i++) { // NOSONAR: hot-path indexed loop
-    const row = values[i];
-    if (row === null || typeof row !== 'object' || Array.isArray(row)) return false;
-    if (!fn(row as Record<string, unknown>)) return false;
-  }
-  return true;
-}
-
-function encodeFastManyCore(values: readonly Record<string, unknown>[]): Uint8Array { // NOSONAR: hot-path state machine
-  if (!Array.isArray(values)) throw new TypeError('encodeFastMany() expects an array');
-  if (values.length > MAX_COLLECTION_LENGTH) throw new RangeError('Collection length exceeds limit');
-  state.depth = 0;
-  state.pos = 0;
-  if (values.length === 0) {
-    ensure(5);
-    state.buf[0] = 0;
-    state.dv.setUint32(1, 0, true);
-    state.pos = 5;
-    return state.buf.subarray(0, 5);
-  }
-  {
-    const cachedA = manyShapeA;
-    if (cachedA !== null) {
-      cachedA.encodeManyValidated ??= compileManyEncoder(cachedA, true);
-      const fnA = cachedA.encodeManyValidated;
-      if (fnA?.(values)) {
-        return state.buf.subarray(0, state.pos);
-      }
-      state.pos = 0;
-      const cachedB = manyShapeB;
-      if (cachedB !== null && cachedB !== cachedA) {
-        cachedB.encodeManyValidated ??= compileManyEncoder(cachedB, true);
-        const fnB = cachedB.encodeManyValidated;
-        if (fnB?.(values)) {
-          manyShapeA = cachedB;
-          manyShapeB = cachedA;
-          return state.buf.subarray(0, state.pos);
-        }
-        state.pos = 0;
-      }
-    }
-    const cachedCompositeA = compositeShapeA;
-    if (cachedCompositeA !== null) {
-      cachedCompositeA.encodeManyValidated ??= compileManyEncoder(cachedCompositeA, true);
-      const fnCA = cachedCompositeA.encodeManyValidated;
-      if (fnCA !== null ? fnCA(values) : tryCompositeManyFrame(cachedCompositeA, values)) {
-        return state.buf.subarray(0, state.pos);
-      }
-      state.pos = 0;
-      const cachedCompositeB = compositeShapeB;
-      if (cachedCompositeB !== null && cachedCompositeB !== cachedCompositeA) {
-        cachedCompositeB.encodeManyValidated ??= compileManyEncoder(cachedCompositeB, true);
-        const fnCB = cachedCompositeB.encodeManyValidated;
-        if (fnCB !== null ? fnCB(values) : tryCompositeManyFrame(cachedCompositeB, values)) {
-          compositeShapeB = compositeShapeA;
-          compositeShapeA = cachedCompositeB;
-          return state.buf.subarray(0, state.pos);
-        }
-        state.pos = 0;
-      }
-    }
-  }
-  const layout = inferManyShape(values);
-  let hasComposite = false;
-  if (layout !== null) {
-    for (const t of layout.types) {
-      if (isCompositeType(t)) { hasComposite = true; break; }
-    }
-  }
-  const hasPayload = layout !== null && rowHasPayload(layout.types);
-  if (layout !== null && layout.keys.length > 0 && hasPayload && !hasComposite) {
-    const shape = getCachedShape(layout.keys, layout.types);
-    manyShapeB = manyShapeA;
-    manyShapeA = shape;
-    shape.encodeMany ??= compileManyEncoder(shape, false);
-    if (shape.encodeMany?.(values)) {
-      // fast path
-    } else {
-      // A drifted row made the compiled encoder bail (possibly mid-write);
-      // rebuild the whole frame from a clean position.
-      state.pos = 0;
-      writeRaw(shape.header);
-      ensure(4);
-      state.dv.setUint32(state.pos, values.length, true);
-      state.pos += 4;
-      for (const value of values) writeObjectPayload(value!, layout.keys, layout.types);
-    }
-  } else if (layout !== null && layout.keys.length > 0 && hasPayload) {
-    const shape = getCachedShape(layout.keys, layout.types);
-    compositeShapeB = compositeShapeA;
-    compositeShapeA = shape;
-    shape.encodeMany ??= compileManyEncoder(shape, false);
-    if (shape.encodeMany?.(values)) {
-      // fast composite path
-    } else if (!tryCompositeManyFrame(shape, values)) {
-      state.pos = 0;
-      ensure(2);
-      state.buf[state.pos++] = 0;
-      state.buf[state.pos++] = 0xfe;
-      writeArray(values);
-    }
-  } else {
-    // Keep the many-frame API distinct from a zero-field primitive frame,
-    // then reuse the recursive object-array format (shared or per-row header).
-    ensure(2);
-    state.buf[state.pos++] = 0;
-    state.buf[state.pos++] = 0xfe;
-    writeArray(values);
-  }
-  return state.buf.subarray(0, state.pos);
-}
-
-export function encodeFastMany(values: readonly Record<string, unknown>[]): Uint8Array {
-  if (encodeActive) return withIsolatedEncodeState(() => encodeFastManyCore(values));
-  encodeActive = true;
-  try {
-    return encodeFastManyCore(values);
+    return copyStateBufToOwned(encodeFastCoreLen(value));
   } finally {
     encodeActive = false;
   }
@@ -2332,7 +2093,7 @@ function readI32At(u8: Uint8Array, p: number): number {
   return u8[p]! | (u8[p + 1]! << 8) | (u8[p + 2]! << 16) | (u8[p + 3]! << 24);
 }
 
-// One DataView per distinct input array, reused across frames (decodeMany numeric rows).
+// One DataView per distinct input array, reused across frames.
 let dvCacheSrc: Uint8Array | null = null;
 let dvCacheDv: DataView | null = null;
 function dataViewFor(u8: Uint8Array): DataView {
@@ -2345,7 +2106,6 @@ function dataViewFor(u8: Uint8Array): DataView {
 }
 
 type CheckedDecoder = (u8: Uint8Array) => Record<string, unknown> | null;
-type CheckedManyDecoder = (u8: Uint8Array) => Record<string, unknown>[] | null;
 
 const decState: { pos: number; depth: number; lastNested: HeaderBearingDecoder | null } = {
   pos: 0,
@@ -3204,202 +2964,6 @@ ${properties}
   }
 }
 
-function decodeManyFast( // NOSONAR: hot-path state machine
-  u8: Uint8Array,
-  start: number,
-  fields: readonly HeaderField[],
-  minRow: number,
-  stringCount: number,
-  hasComposite: boolean,
-  tailMin: readonly number[],
-  requirePayload: boolean,
-): Record<string, unknown>[] {
-  const len = u8.byteLength;
-  let p = start;
-  if (p + 4 > len) throw new Error('Truncated collection count');
-  const count = readI32At(u8, p) >>> 0;
-  p += 4;
-  if (count > MAX_COLLECTION_LENGTH) throw new Error('Collection length exceeds limit');
-  if (requirePayload && count > 0 && minRow === 0) {
-    throw new Error('Non-empty object array requires a payload-bearing field; collection count exceeds remaining input');
-  }
-  const minRowBytes = minRow > 0 ? minRow : 1;
-  if (count > Math.floor((len - p) / minRowBytes)) {
-    throw new Error('Collection length exceeds remaining input');
-  }
-  const hasVariable = stringCount > 0 || hasComposite;
-  if (!hasVariable && len - p !== count * minRow) throwTrailing();
-  if (count === 0) {
-    if (p !== len) throwTrailing();
-    return [];
-  }
-  if (hasComposite) decState.depth = 1;
-  const out = new Array<Record<string, unknown>>(count);
-  let rowLimit = len - (count - 1) * minRow;
-  for (let r = 0; r < count; r++) {
-    const row: Record<string, unknown> = {};
-    for (let i = 0; i < fields.length; i++) {
-      const { type, name } = fields[i]!;
-      let value: unknown;
-      if (type === T_BOOL) {
-        const b = u8[p++]!;
-        if (b > 1) throwInvalidBool();
-        value = b === 1;
-      } else if (type === T_I32) {
-        value = readI32At(u8, p);
-        p += 4;
-      } else if (type === T_F64) {
-        value = readF64At(u8, p);
-        p += 8;
-      } else if (type === T_NULL) {
-        value = null;
-      } else if (type === T_UNDEFINED) {
-        value = undefined;
-      } else if (type === T_STR) {
-        const n = u8[p]! | (u8[p + 1]! << 8);
-        p += 2;
-        if (n + tailMin[i]! > rowLimit - p) throwTruncated();
-        value = readStr(u8, p, n);
-        p += n;
-      } else if (type === T_BIGINT) {
-        const tail = tailMin[i]!;
-        if (rowLimit - p < 3 + tail) throwTruncated();
-        const sign = u8[p]!;
-        const n = u8[p + 1]! | (u8[p + 2]! << 8);
-        p += 3;
-        if (n + tail > rowLimit - p) throwTruncated();
-        value = readBigIntMagnitude(u8, p, n, sign);
-        p += n;
-      } else if (type === T_SYMBOL) {
-        const tail = tailMin[i]!;
-        if (rowLimit - p < 3 + tail) throwTruncated();
-        const kind = u8[p]!;
-        const n = u8[p + 1]! | (u8[p + 2]! << 8);
-        p += 3;
-        if (n + tail > rowLimit - p) throwTruncated();
-        value = readSymbolPayload(u8, p, n, kind);
-        p += n;
-      } else if (type === T_DATE) {
-        if (rowLimit - p < 8) throwTruncated();
-        value = readDateAt(u8, p);
-        p += 8;
-      } else if (type === T_TYPED_ARRAY) {
-        const tail = tailMin[i]!;
-        if (rowLimit - p < 5 + tail) throwTruncated();
-        const subtype = u8[p]!;
-        const n = (u8[p + 1]! | (u8[p + 2]! << 8) | (u8[p + 3]! << 16) | (u8[p + 4]! << 24)) >>> 0;
-        p += 5;
-        if (n + tail > rowLimit - p) throwTruncated();
-        value = readTypedArrayPayload(u8, p, n, subtype);
-        p += n;
-      } else if (type === T_MAP || type === T_SET) {
-        decState.pos = p;
-        value = type === T_MAP ? readMapAt(u8) : readSetAt(u8);
-        p = decState.pos;
-        if (rowLimit - p < tailMin[i]!) throwTruncated();
-      } else if (type === T_OBJECT) {
-        decState.pos = p;
-        value = readObjectAtCached(u8);
-        p = decState.pos;
-        if (rowLimit - p < tailMin[i]!) throwTruncated();
-      } else if (type === T_ARRAY) {
-        decState.pos = p;
-        value = readArrayAt(u8);
-        p = decState.pos;
-        if (rowLimit - p < tailMin[i]!) throwTruncated();
-      } else {
-        throw new Error(`Unknown field type: ${type}`);
-      }
-      defineDecoded(row, name, value);
-    }
-    rowLimit += minRow;
-    out[r] = row;
-  }
-  if (hasVariable && p !== len) throwTrailing();
-  return out;
-}
-
-interface ManyFallbackOptions {
-  readonly fields: readonly HeaderField[];
-  readonly start: number;
-  readonly minRow: number;
-  readonly stringCount: number;
-  readonly hasComposite: boolean;
-  readonly tailMin: readonly number[];
-  readonly allowComposite: boolean;
-}
-
-function compileClosureManyDecoder(header: Uint8Array, options: ManyFallbackOptions): CheckedManyDecoder {
-  const { fields, start, minRow, stringCount, hasComposite, tailMin, allowComposite } = options;
-  return (u8) => { // NOSONAR: generated-decoder fallback state machine
-    if (!matchesHeader(u8, header)) return null;
-    return decodeManyFast(u8, start, fields, minRow, stringCount, hasComposite, tailMin, allowComposite);
-  };
-}
-
-function compileManyDecoder(
-  header: Uint8Array,
-  fields: readonly HeaderField[],
-  start: number,
-  allowComposite = false,
-): CheckedManyDecoder {
-  const { minRow, stringCount, hasNumeric, hasComposite, tailMin } = minRowInfo(fields, allowComposite);
-  const hasVariable = stringCount > 0 || hasComposite;
-  const checkHeader = buildHeaderCheckExpr(header);
-  const { properties, nestedSlots, hasBool, needsV } = decoderProperties(fields, tailMin, 'rowLimit', hasNumeric);
-  const slotDecls = decoderNestedDecls(nestedSlots);
-  const minRowBytes = minRow > 0 ? minRow : 1;
-  const payloadCheck = allowComposite && minRow === 0
-    ? `  if (count > 0) throw new Error('Non-empty object array requires a payload-bearing field; collection count exceeds remaining input');\n`
-    : '';
-  const countCheck = hasVariable
-    ? `  if (count > Math.floor((len - p) / ${minRowBytes})) throw new Error('Collection length exceeds remaining input');`
-    : `  if (count > Math.floor((len - p) / ${minRowBytes})) throw new Error('Collection length exceeds remaining input');\n  if (len - p !== count * ${minRow}) throwTrailing();`;
-  const dvDecl = hasNumeric ? '  const dv = dataViewFor(u8);\n' : '';
-  const depthInit = hasComposite ? '  decState.depth = 1;\n' : '';
-  const vDecl = needsV ? '  let v;\n' : '';
-  const bDecl = hasBool ? '  let b = 0;\n' : '';
-  const limitDecl = hasVariable ? `  let rowLimit = count > 0 ? len - (count - 1) * ${minRow} : len;\n` : '';
-  const limitStep = hasVariable ? `    rowLimit += ${minRow};\n` : '';
-  const endCheck = hasVariable ? '  if (p !== len) throwTrailing();\n' : '';
-  const source = `"use strict";
-${slotDecls}return function decodeMany(u8) {
-  const len = u8.byteLength;
-  if (${checkHeader}) return null;
-  let p = ${start};
-  if (p + 4 > len) throw new Error('Truncated collection count');
-  const count = (u8[p] | (u8[p + 1] << 8) | (u8[p + 2] << 16) | (u8[p + 3] << 24)) >>> 0;
-  p += 4;
-  if (count > ${MAX_COLLECTION_LENGTH}) throw new Error('Collection length exceeds limit');
-${payloadCheck}${countCheck}
-  if (count === 0) { if (p !== len) throwTrailing(); return []; }
-${dvDecl}${depthInit}  let n = 0;
-  let q = 0;
-${vDecl}${bDecl}${limitDecl}  const out = new Array(count);
-  for (let i = 0; i < count; i++) {
-    out[i] = {
-${properties}
-    };
-${limitStep}  }
-${endCheck}  return out;
-};`;
-  try {
-    return new Function( // NOSONAR: field names are escaped
-      'readStr', 'matchesHeader', 'dataViewFor', 'header', 'throwTruncated', 'throwTrailing', 'throwInvalidBool',
-      'throwInvalidBigInt', 'throwInvalidSymbol', 'readBigIntMagnitude', 'readSymbolPayload',
-      'readDateAt', 'readTypedArrayPayload', 'readMapAt', 'readSetAt',
-      'decState', 'readObjectAtCached', 'readArrayAt', source,
-    )(
-      readStr, matchesHeader, dataViewFor, header, throwTruncated, throwTrailing, throwInvalidBool,
-      throwInvalidBigInt, throwInvalidSymbol, readBigIntMagnitude, readSymbolPayload,
-      readDateAt, readTypedArrayPayload, readMapAt, readSetAt,
-      decState, readObjectAtCached, readArrayAt,
-    ) as CheckedManyDecoder;
-  } catch {
-    return compileClosureManyDecoder(header, { fields, start, minRow, stringCount, hasComposite, tailMin, allowComposite });
-  }
-}
-
 interface TopDecoderEntry {
   readonly header: Uint8Array;
   readonly fields: readonly HeaderField[];
@@ -3483,137 +3047,4 @@ export function decodeFast<T = Record<string, unknown>>(input: Uint8Array | Arra
     }
   }
   return decodeFastSlow(u8) as T;
-}
-
-interface ManyDecoderEntry {
-  readonly header: Uint8Array;
-  readonly fields: readonly HeaderField[];
-  readonly end: number;
-  readonly minRow: number;
-  readonly stringCount: number;
-  readonly hasComposite: boolean;
-  readonly tailMin: readonly number[];
-  decode: CheckedManyDecoder | null;
-  uses: number;
-}
-
-const manyDecoderCache = new Map<string, ManyDecoderEntry>();
-const compManyDecoderCache = new Map<string, ManyDecoderEntry>();
-// Two LRU slots per frame kind so alternating shapes stay on compiled decoders.
-let manyDecSlotA: CheckedManyDecoder | null = null;
-let manyDecSlotB: CheckedManyDecoder | null = null;
-let compManyDecSlotA: CheckedManyDecoder | null = null;
-let compManyDecSlotB: CheckedManyDecoder | null = null;
-
-function decodeFastManySlow(u8: Uint8Array): Record<string, unknown>[] {
-  const rawEnd = scanHeader(u8, 0);
-  const end = rawEnd < 0 ? -rawEnd : rawEnd;
-  const key = headerKey(u8, 0, end);
-  let entry = manyDecoderCache.get(key);
-  if (entry === undefined) {
-    const header = u8.slice(0, end);
-    const fields = parseHeader(u8, 0, end);
-    const { minRow, stringCount, hasComposite, tailMin } = minRowInfo(fields, false);
-    entry = { header, fields, end, minRow, stringCount, hasComposite, tailMin, decode: null, uses: 0 };
-    if (manyDecoderCache.size >= MAX_CACHED_DECODERS) {
-      const oldest = manyDecoderCache.keys().next().value;
-      if (oldest !== undefined) manyDecoderCache.delete(oldest);
-    }
-    manyDecoderCache.set(key, entry);
-  } else {
-    touchCache(manyDecoderCache, key, MAX_CACHED_DECODERS);
-  }
-  entry.uses++;
-  if (entry.uses >= 2 && entry.decode === null) {
-    entry.decode = compileManyDecoder(entry.header, entry.fields, entry.end, false);
-  }
-  const decoder = entry.decode;
-  if (decoder !== null) {
-    manyDecSlotB = manyDecSlotA;
-    manyDecSlotA = decoder;
-    return decoder(u8)!;
-  }
-  return decodeManyFast(u8, end, entry.fields, entry.minRow, entry.stringCount, entry.hasComposite, entry.tailMin, false);
-}
-
-function decodeFastCompositeManySlow(u8: Uint8Array): Record<string, unknown>[] {
-  const rawEnd = scanHeader(u8, 3);
-  const end = rawEnd < 0 ? -rawEnd : rawEnd;
-  const key = headerKey(u8, 3, end);
-  let entry = compManyDecoderCache.get(key);
-  if (entry === undefined) {
-    const header = u8.slice(0, end);
-    const fields = parseHeader(u8, 3, end);
-    const { minRow, stringCount, hasComposite, tailMin } = minRowInfo(fields, true);
-    entry = { header, fields, end, minRow, stringCount, hasComposite, tailMin, decode: null, uses: 0 };
-    if (compManyDecoderCache.size >= MAX_CACHED_DECODERS) {
-      const oldest = compManyDecoderCache.keys().next().value;
-      if (oldest !== undefined) compManyDecoderCache.delete(oldest);
-    }
-    compManyDecoderCache.set(key, entry);
-  } else {
-    touchCache(compManyDecoderCache, key, MAX_CACHED_DECODERS);
-  }
-  entry.uses++;
-  if (entry.uses >= 2 && entry.decode === null) {
-    entry.decode = compileManyDecoder(entry.header, entry.fields, entry.end, true);
-  }
-  const decoder = entry.decode;
-  if (decoder !== null) {
-    compManyDecSlotB = compManyDecSlotA;
-    compManyDecSlotA = decoder;
-    return decoder(u8)!;
-  }
-  return decodeManyFast(u8, end, entry.fields, entry.minRow, entry.stringCount, entry.hasComposite, entry.tailMin, true);
-}
-
-export function decodeFastMany(input: Uint8Array | ArrayBuffer): Record<string, unknown>[] { // NOSONAR: hot-path state machine
-  const u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
-  decState.depth = 0;
-  if (u8.byteLength >= 3 && u8[0] === 0 && u8[1] === 0xfe && u8[2] === 1) {
-    const decA = compManyDecSlotA;
-    if (decA !== null) {
-      const out = decA(u8);
-      if (out !== null) return out;
-    }
-    const decB = compManyDecSlotB;
-    if (decB !== null && decB !== decA) {
-      const out = decB(u8);
-      if (out !== null) {
-        compManyDecSlotA = decB;
-        compManyDecSlotB = decA;
-        return out;
-      }
-    }
-    return decodeFastCompositeManySlow(u8);
-  }
-  if (u8.byteLength >= 2 && u8[0] === 0 && u8[1] === 0xfe) {
-    decState.pos = 2;
-    const kind = u8.byteLength > 2 ? u8[2]! : -1;
-    const out = readArrayAt(u8);
-    if (decState.pos !== u8.byteLength) throwTrailing();
-    if (kind !== 2) {
-      for (const item of out) {
-        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
-          throw new Error('Collection frame does not contain objects');
-        }
-      }
-    }
-    return out as Record<string, unknown>[];
-  }
-  const decA = manyDecSlotA;
-  if (decA !== null) {
-    const out = decA(u8);
-    if (out !== null) return out;
-  }
-  const decB = manyDecSlotB;
-  if (decB !== null && decB !== decA) {
-    const out = decB(u8);
-    if (out !== null) {
-      manyDecSlotA = decB;
-      manyDecSlotB = decA;
-      return out;
-    }
-  }
-  return decodeFastManySlow(u8);
 }

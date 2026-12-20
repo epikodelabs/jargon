@@ -8,7 +8,7 @@
 //   3. encode/decode recursion is depth-capped (RangeError instead of stack overflow)
 //   4. reentrant encoding from getters is isolated from the outer encode state
 
-import { decodeFast, decodeFastMany, encodeFast, encodeFastMany } from '../src/codec.js';
+import { decodeFast, encodeFast } from '../src/codec.js';
 import { decode, encode } from '../src/index.js';
 
 function withProtoPollution<T>(key: string, value: unknown, fn: () => T): T {
@@ -41,11 +41,11 @@ describe('compiled encoder pollution safety', () => {
     expect((decoded.n as Record<string, unknown>).a).toBe(7);
   });
 
-  it('does not embed inherited values in collection rows on the compiled path', () => {
+  it('does not embed inherited values in array rows on the compiled path', () => {
     const rows = [{ a: 1, b: 2 }, { a: 3, b: 4 }];
-    encodeFastMany(rows);
-    encodeFastMany(rows);
-    const decoded = withProtoPollution('b', 99, () => decodeFastMany(encodeFastMany([{ a: 5 }])));
+    encodeFast(rows);
+    encodeFast(rows);
+    const decoded = withProtoPollution('b', 99, () => decodeFast<Record<string, unknown>[]>(encodeFast([{ a: 5 }])));
     expect(decoded).toHaveSize(1);
     expect(Object.hasOwn(decoded[0]!, 'b')).toBe(false);
     expect(decoded[0]!.a).toBe(5);
@@ -61,20 +61,20 @@ describe('compiled encoder pollution safety', () => {
     expect(decoded.a).toBe(5);
   });
 
-  it('does not embed inherited properties from custom prototypes in flat or composite collections', () => {
-    encodeFastMany([{ a: 1, b: 2 }, { a: 3, b: 4 }]);
-    encodeFastMany([{ a: 5, b: 6 }, { a: 7, b: 8 }]);
+  it('does not embed inherited properties from custom prototypes in root arrays', () => {
+    encodeFast([{ a: 1, b: 2 }, { a: 3, b: 4 }]);
+    encodeFast([{ a: 5, b: 6 }, { a: 7, b: 8 }]);
     const custom = Object.create({ b: 99 }) as Record<string, unknown>;
     custom.a = 5;
-    const flatDecoded = decodeFastMany(encodeFastMany([custom]));
+    const flatDecoded = decodeFast<Record<string, unknown>[]>(encodeFast([custom]));
     expect(flatDecoded).toEqual([{ a: 5 }]);
 
     const compRows = [{ a: 1, tags: ['x'] }, { a: 2, tags: ['y'] }];
-    encodeFastMany(compRows);
-    encodeFastMany(compRows);
+    encodeFast(compRows);
+    encodeFast(compRows);
     const compCustom = Object.create({ tags: ['leaked'] }) as Record<string, unknown>;
     compCustom.a = 9;
-    const compDecoded = decodeFastMany(encodeFastMany([compCustom]));
+    const compDecoded = decodeFast<Record<string, unknown>[]>(encodeFast([compCustom]));
     expect(compDecoded).toEqual([{ a: 9 }]);
   });
 });
@@ -151,39 +151,36 @@ describe('truncated array count bounds guards', () => {
     const kind0 = new Uint8Array([0, 0xfe, 0, 0x40, 0x42, 0x0f, 0x00]);
     const kind1 = new Uint8Array([0, 0xfe, 1, 2, 97, 0, 0, 0x40, 0x42, 0x0f, 0x00]);
     const kind2 = new Uint8Array([0, 0xfe, 2, 0x40, 0x42, 0x0f, 0x00]);
-    expect(() => decodeFastMany(kind0)).toThrowError(/exceeds remaining input/i);
-    expect(() => decodeFastMany(kind1)).toThrowError(/exceeds remaining input/i);
-    expect(() => decodeFastMany(kind2)).toThrowError(/exceeds remaining input/i);
+    expect(() => decodeFast(kind0)).toThrowError(/exceeds remaining input/i);
+    expect(() => decodeFast(kind1)).toThrowError(/exceeds remaining input/i);
+    expect(() => decodeFast(kind2)).toThrowError(/exceeds remaining input/i);
   });
 
   it('rejects zero-field and primitive-string zero-byte amplification frames', () => {
-    // Flat homogeneous zero-field frame: empty header + count=1_000_000, no row bytes.
-    expect(() => decodeFastMany(new Uint8Array([0, 0x40, 0x42, 0x0f, 0x00])))
-      .toThrowError(/exceeds remaining input/i);
     // Kind 1 homogeneous zero-field array: empty header + count=1_000_000, no row bytes.
-    expect(() => decodeFastMany(new Uint8Array([0, 0xfe, 1, 0, 0x40, 0x42, 0x0f, 0x00])))
-      .toThrowError(/exceeds remaining input/i);
+    expect(() => decodeFast(new Uint8Array([0, 0xfe, 1, 0, 0x40, 0x42, 0x0f, 0x00])))
+      .toThrowError(/payload-bearing/i);
     // Kind 3 primitive string array claiming 1_000_000 strings with no string bytes.
-    expect(() => decodeFastMany(new Uint8Array([0, 0xfe, 3, 4, 0x40, 0x42, 0x0f, 0x00])))
+    expect(() => decodeFast(new Uint8Array([0, 0xfe, 3, 4, 0x40, 0x42, 0x0f, 0x00])))
       .toThrowError(/Truncated|remaining input/i);
   });
 
-  it('round-trips zero-field collections using one wire byte per row', () => {
+  it('round-trips zero-field arrays using one wire byte per row', () => {
     const rows = [{}, {}, {}];
-    const frame = encodeFastMany(rows);
-    expect(frame.byteLength).toBe(10); // prefix 2 + kind 1 + count 4 + 3 headers
-    expect(decodeFastMany(frame)).toEqual(rows);
+    const frame = encodeFast(rows);
+    expect(frame.byteLength).toBe(10); // prefix 2 + kind 2 + count 4 + 3 headers
+    expect(decodeFast(frame)).toEqual(rows);
     expect(decodeFast(encodeFast({ rows: [{}, {}] }))).toEqual({ rows: [{}, {}] });
   });
 
-  it('rejects truncated trailing composite collection row cleanly', () => {
+  it('rejects truncated trailing composite array row cleanly', () => {
     const rows = [{ a: 1, tags: ['x', 'y'] }, { a: 2, tags: ['z'] }];
-    const full = encodeFastMany(rows).slice();
-    // Warm up compiled composite decoder (uses >= 2)
-    decodeFastMany(full);
-    decodeFastMany(full);
+    const full = encodeFast(rows).slice();
+    // Warm up compiled row decoder (uses >= 2)
+    decodeFast(full);
+    decodeFast(full);
     const truncated = full.subarray(0, full.byteLength - 2);
-    expect(() => decodeFastMany(truncated)).toThrow();
+    expect(() => decodeFast(truncated)).toThrow();
   });
 });
 
@@ -203,7 +200,7 @@ describe('reentrant encoding from getters', () => {
     expect(decodeFast(encodeFast(outer))).toEqual({ first: 'outer', second: 42 });
   });
 
-  it('isolates reentrant encodeFastMany calls from nested getters', () => {
+  it('isolates reentrant encodeFast array calls from nested getters', () => {
     const inner = { nested: 'ok' };
     let innerBytes = new Uint8Array(0);
     const row: Record<string, unknown> = {};
@@ -212,18 +209,18 @@ describe('reentrant encoding from getters', () => {
       get() { innerBytes = encodeFast(inner).slice(); return 7; },
     });
     row.name = 'x';
-    expect(decodeFastMany(encodeFastMany([row]))).toEqual([{ id: 7, name: 'x' }]);
+    expect(decodeFast<Record<string, unknown>[]>(encodeFast([row]))).toEqual([{ id: 7, name: 'x' }]);
     expect(decodeFast(innerBytes)).toEqual(inner);
 
-    let nestedMany = new Uint8Array(0);
+    let nestedArray = new Uint8Array(0);
     const holder: Record<string, unknown> = {};
     Object.defineProperty(holder, 'tick', {
       enumerable: true, configurable: true,
-      get() { nestedMany = encodeFastMany([{ z: 1 }, { z: 2 }]).slice(); return true; },
+      get() { nestedArray = encodeFast([{ z: 1 }, { z: 2 }]).slice(); return true; },
     });
     holder.after = 'done';
     expect(decodeFast(encodeFast(holder))).toEqual({ tick: true, after: 'done' });
-    expect(decodeFastMany(nestedMany)).toEqual([{ z: 1 }, { z: 2 }]);
+    expect(decodeFast(nestedArray)).toEqual([{ z: 1 }, { z: 2 }]);
   });
 });
 
@@ -262,12 +259,12 @@ describe('canonical boolean decoding', () => {
   });
 
   it('rejects non-canonical booleans in homogeneous rows and primitive arrays', () => {
-    const many = Uint8Array.from(encodeFastMany([{ b: true }, { b: false }]));
-    decodeFastMany(many);
-    decodeFastMany(many);
+    const many = Uint8Array.from(encodeFast([{ b: true }, { b: false }]));
+    decodeFast(many);
+    decodeFast(many);
     const badMany = many.slice();
     badMany[badMany.byteLength - 1] = 2;
-    expect(() => decodeFastMany(badMany)).toThrowError(/boolean/i);
+    expect(() => decodeFast(badMany)).toThrowError(/boolean/i);
 
     const obj = Uint8Array.from(encodeFast({ flags: [true, false] }));
     decodeFast(obj);
@@ -399,7 +396,7 @@ describe('field-name UTF-8 normalization collisions', () => {
     expect(() => encode({ ['\udc00']: 1, '�': 2 })).toThrowError(/Duplicate field name/);
     expect(() => encodeFast({ ['\ud800']: 1, ['\ud801']: 2 })).toThrowError(/Duplicate field name/);
     expect(() => encodeFast({ nested: { ['\ud800']: 1, '�': 2 } })).toThrowError(/Duplicate field name/);
-    expect(() => encodeFastMany([{ ['\ud800']: 1, '�': 2 }])).toThrowError(/Duplicate field name/);
+    expect(() => encodeFast([{ ['\ud800']: 1, '�': 2 }])).toThrowError(/Duplicate field name/);
   });
 
   it('preserves a single normalized lone-surrogate field name and valid surrogate pairs', () => {
@@ -410,7 +407,7 @@ describe('field-name UTF-8 normalization collisions', () => {
       expect(out['a�']).toBe(1);
       expect(out['😀']).toBe(2);
     }
-    const rows = decodeFastMany(encodeFastMany([value, value]));
+    const rows = decodeFast<Record<string, number>[]>(encodeFast([value, value]));
     expect(Object.keys(rows[0]!)).toEqual(['a�', '😀', 'plain']);
     expect(Object.keys(rows[1]!)).toEqual(['a�', '😀', 'plain']);
   });
@@ -439,7 +436,7 @@ describe('kind-1 array payload validation', () => {
     expect(() => decode(nested)).toThrowError(/payload-bearing/);
 
     const composite = new Uint8Array([0, 0xfe, 1, 7, 120, 0, 0, 1, 0, 0, 0]);
-    expect(() => decodeFastMany(composite)).toThrowError(/payload-bearing/);
+    expect(() => decodeFast(composite)).toThrowError(/payload-bearing/);
     expect(() => decode(composite)).toThrowError(/payload-bearing/);
   });
 
@@ -447,7 +444,7 @@ describe('kind-1 array payload validation', () => {
     const zeroRows = new Uint8Array([6, 97, 0, 0, 1, 7, 120, 0, 0, 0, 0, 0, 0]);
     expect(decodeFast(zeroRows)).toEqual({ a: [] });
     const compositeZero = new Uint8Array([0, 0xfe, 1, 7, 120, 0, 0, 0, 0, 0, 0]);
-    expect(decodeFastMany(compositeZero)).toEqual([]);
+    expect(decodeFast(compositeZero)).toEqual([]);
     const valid = new Uint8Array([
       6, 97, 0, 0,
       1, 2, 120, 0, 0, 2, 0, 0, 0,

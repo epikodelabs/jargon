@@ -46,15 +46,13 @@ try {
     await bundle.close();
   }
 
-  const declarationParts = [];
-  for (const file of DECLARATION_ORDER) {
-    const text = await fs.readFile(path.join(tempDir, file), 'utf8');
-    declarationParts.push(cleanDeclaration(text));
-  }
+  const declarationParts = await Promise.all(
+    DECLARATION_ORDER.map(async (file) => cleanDeclaration(await fs.readFile(path.join(tempDir, file), 'utf8'))),
+  );
   const declarations = [
     ...declarationParts,
     '',
-    'export { BinaryCodecError, defaultEncodeLimits, encode, decode, encodeFast, decodeFast, encodeFastMany, decodeFastMany };',
+    'export { BinaryCodecError, defaultEncodeLimits, encode, decode, encodeFast, decodeFast };',
     'export type { EncodeLimits, EncodeOptions };',
     '',
   ].join('\n');

@@ -7,9 +7,7 @@ import { performance } from 'node:perf_hooks';
 import assert from 'node:assert/strict';
 import {
   decodeFast,
-  decodeFastMany,
   encodeFast,
-  encodeFastMany,
 } from './dist/jargon/index.js';
 
 const args = process.argv.slice(2);
@@ -158,17 +156,17 @@ function runCodecBenchmark() {
 
   for (const fields of sizes) {
     const rows = makeRows('mixed', fields, 1000);
-    const frame = encodeFastMany(rows).slice();
+    const frame = encodeFast(rows).slice();
     const json = JSON.stringify(rows);
     const binaryBytes = frame.byteLength;
     const jsonBytes = utf8Bytes(json);
-    assert.deepStrictEqual(decodeFastMany(frame), rows);
-    report('collection frame', `${fields} fields encode`, 1000, 10,
-      () => encodeFastMany(rows), () => JSON.stringify(rows), binaryBytes, jsonBytes);
-    report('collection frame', `${fields} fields decode`, 1000, 10,
-      () => decodeFastMany(frame), () => JSON.parse(json), binaryBytes, jsonBytes);
-    report('collection frame', `${fields} fields round trip`, 1000, 10,
-      () => decodeFastMany(encodeFastMany(rows)), () => JSON.parse(JSON.stringify(rows)), binaryBytes, jsonBytes);
+    assert.deepStrictEqual(decodeFast(frame), rows);
+    report('array frame', `${fields} fields encode`, 1000, 10,
+      () => encodeFast(rows), () => JSON.stringify(rows), binaryBytes, jsonBytes);
+    report('array frame', `${fields} fields decode`, 1000, 10,
+      () => decodeFast(frame), () => JSON.parse(json), binaryBytes, jsonBytes);
+    report('array frame', `${fields} fields round trip`, 1000, 10,
+      () => decodeFast(encodeFast(rows)), () => JSON.parse(JSON.stringify(rows)), binaryBytes, jsonBytes);
   }
 
   {
@@ -181,10 +179,10 @@ function runCodecBenchmark() {
       () => decodeFast(encodeFast(sample).slice()), () => JSON.parse(JSON.stringify(sample)), retained.byteLength, utf8Bytes(json));
 
     const rows = makeRows('mixed', 6, 1000);
-    const frame = encodeFastMany(rows).slice();
+    const frame = encodeFast(rows).slice();
     const jsonRows = JSON.stringify(rows);
-    report('retained output', 'collection encode + copy', 1000, 10,
-      () => encodeFastMany(rows).slice(), () => JSON.stringify(rows), frame.byteLength, utf8Bytes(jsonRows));
+    report('retained output', 'array encode + copy', 1000, 10,
+      () => encodeFast(rows).slice(), () => JSON.stringify(rows), frame.byteLength, utf8Bytes(jsonRows));
   }
 
   {
@@ -251,11 +249,11 @@ function runColdBenchmark(label) {
 
   // ---- warm baseline: fixed 6-field shape ----
   const warmRows = Array.from({ length: 1000 }, (_, i) => ({ a: i, b: 'u' + i, c: i % 2 === 0, d: i + 0.5, e: i * 3, f: 'v' + i }));
-  const warmFrame = encodeFastMany(warmRows);
+  const warmFrame = encodeFast(warmRows);
   const N = 400;
   let t0 = performance.now();
-  for (let i = 0; i < N; i++) decodeFastMany(warmFrame);
-  results.warm.decodeManyOpsPerSec = Math.round(N * 1000 / (performance.now() - t0));
+  for (let i = 0; i < N; i++) decodeFast(warmFrame);
+  results.warm.decodeFastOpsPerSec = Math.round(N * 1000 / (performance.now() - t0));
 
   // ---- cold churn encode: unique shapes beyond cache caps ----
   const NAME_POOL = 3200;
@@ -335,15 +333,15 @@ function runColdBenchmark(label) {
   for (let i = 20; i < 40; i++) decodeFast(single[i]);
   results.compileCost.usPerColdDecode = Math.round((performance.now() - t0) * 1000 / 20 * 1000) / 1000;
 
-  // ---- zero-field collection amplification ----
+  // ---- zero-field array amplification ----
   const EMPTY = 1_000_000;
   const empties = new Array(EMPTY).fill(0).map(() => ({}));
   t0 = performance.now();
-  const ef = encodeFastMany(empties).slice();
+  const ef = encodeFast(empties).slice();
   const encMs = performance.now() - t0;
   const heapBefore = process.memoryUsage().heapUsed;
   t0 = performance.now();
-  const back = decodeFastMany(ef);
+  const back = decodeFast(ef);
   const decMs = performance.now() - t0;
   const heapAfter = process.memoryUsage().heapUsed;
   results.zeroField = {

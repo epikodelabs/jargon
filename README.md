@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>Dependency-free, self-describing binary format for JavaScript objects, arrays, and collections.</strong>
+  <strong>Dependency-free, self-describing binary format for JavaScript objects and arrays.</strong>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 
 # Jargon
 
-Jargon encodes JavaScript objects, arrays, and collections into compact binary frames. Every frame carries its own field names and value types — no schema, registry, or shared configuration needed. It has no runtime dependencies and supports richer values than JSON, including `BigInt`, `Date`, `Map`, `Set`, symbols, `null`, `undefined`, and typed arrays.
+Jargon encodes JavaScript objects and arrays into compact binary frames. Every frame carries its own field names and value types — no schema, registry, or shared configuration needed. It has no runtime dependencies and supports richer values than JSON, including `BigInt`, `Date`, `Map`, `Set`, symbols, `null`, `undefined`, and typed arrays.
 
 ## Installation
 
@@ -62,7 +62,7 @@ const restored = decode<typeof payload>(encode(payload));
 | `encode(value, options?)` | `Uint8Array` | Encode a single object or root array |
 | `decode<T>(input)` | `T` | Decode a single object or root array |
 
-`decode` accepts `Uint8Array` or `ArrayBuffer`. `encode` accepts a plain object or root array; `decode` returns the matching value. `omitFieldNames` is rejected. `options.limits` enforces `EncodeLimits` during encoding. Low-level `encodeFastMany` / `decodeFastMany` remain available for collection frames. See [specs/Jargon Wire Format Specification (v1).md](<specs/Jargon Wire Format Specification (v1).md>) for the wire format.
+`decode` accepts `Uint8Array` or `ArrayBuffer`. `encode` accepts a plain object or root array; `decode` returns the matching value. `omitFieldNames` is rejected. `options.limits` enforces `EncodeLimits` during encoding. See [specs/Jargon Wire Format Specification (v1).md](<specs/Jargon Wire Format Specification (v1).md>) for the wire format.
 
 ## Supported values and round-trip guarantees
 
@@ -85,26 +85,31 @@ Not supported or lossy:
 
 - Functions throw `Unsupported value type`; passing a root `Date`, `Map`, `Set`, or typed array to `encode` / `encodeFast` throws `TypeError`.
 - `ArrayBuffer`, `DataView`, and weak collections (`WeakMap`, `WeakSet`, `WeakRef`) encode as ordinary objects; cross-realm built-ins are treated as generic objects.
-- Malformed frames (truncation, trailing bytes, duplicate/unknown fields, invalid UTF-8, non-canonical encodings, malformed collections) are rejected.
+- Malformed frames (truncation, trailing bytes, duplicate/unknown fields, invalid UTF-8, non-canonical encodings) are rejected.
 
-## Performance
-
-### Cross-format comparison
-
-Measured with [scripts/bench-formats.mjs](scripts/bench-formats.mjs) (`npm run bench:formats`): median of three independent runs (each median of 7 rounds after 40 ms warmup) on Node v22.22.3, win32 x64. Fixtures are flat objects with alternating boolean, integer, float, and string fields (6 and 30 fields). Values are local, hardware-dependent, and fluctuate between runs.
+## Cloning objects
 
 **Round trip** (`Jargon` = encode + decode, `JSON` = `JSON.stringify` + `JSON.parse`, `Structured Clone` = `structuredClone(value)`):
 
 | Format | 6 fields round trips/s | 30 fields round trips/s |
 | --- | ---: | ---: |
 | Jargon | 2,059,591 | 298,312 |
-| MessagePack | 199,277 | 49,031 |
-| CBOR | 458,001 | 67,767 |
-| BSON | 368,976 | 76,586 |
-| FlexBuffers | 53,894 | 12,274 |
-| Amazon Ion (binary) | 15,903 | 4,064 |
 | JSON | 665,572 | 128,419 |
 | Structured Clone | 323,081 | 102,260 |
+
+`decode(encode(value))` returns an independent deep clone of any supported object or array, so Jargon can be used for deep cloning as well as serialization:
+
+```ts
+const clone = decode<typeof value>(encode(value));
+```
+
+Nested objects, arrays, `Map`s, `Set`s, `Date`s, `BigInt`s, and typed arrays are reconstructed without sharing mutable references with the original. Cloning follows the round-trip guarantees above: prototypes and non-enumerable properties are not preserved, local symbols decode as new symbols with the same description, symbol-keyed properties are not serialized, functions are rejected, and cyclic values throw `RangeError`.
+
+## Performance
+
+### Cross-format comparison
+
+Measured with [scripts/bench-formats.mjs](scripts/bench-formats.mjs) (`npm run bench:formats`): median of three independent runs (each median of 7 rounds after 40 ms warmup) on Node v22.22.3, win32 x64. Fixtures are flat objects with alternating boolean, integer, float, and string fields (6 and 30 fields). Values are local, hardware-dependent, and fluctuate between runs.
 
 **Codec comparison:**
 
@@ -140,6 +145,6 @@ Invalid limits throw `BinaryCodecError` before encoding. When `limits` is suppli
 
 ## Advanced
 
-- `encodeFast`, `encodeFastMany` — encode into reusable internal buffers and return views; copy (e.g. `.slice()`) before keeping results across later calls.
-- `decodeFast`, `decodeFastMany` — low-level aliases for decoding frames.
+- `encodeFast` — encode into a reusable internal buffer and return a view; copy (e.g. `.slice()`) before keeping results across later calls.
+- `decodeFast` — low-level alias for decoding frames.
 - `BinaryCodecError`, `EncodeLimits`, `defaultEncodeLimits` — error and limit types.

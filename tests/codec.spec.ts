@@ -1,6 +1,6 @@
 /// <reference types="jasmine" />
 
-import { decodeFast, decodeFastMany, encodeFast, encodeFastMany } from '../src/codec.js';
+import { decodeFast, encodeFast } from '../src/codec.js';
 
 const T_BOOL = 1;
 const T_I32 = 2;
@@ -175,13 +175,13 @@ describe('field-header encoder', () => {
     expect(() => encodeFast({ huge: 1n << (65535n * 8n) })).toThrowError(/uint16/);
   });
 
-  it('round-trips collections containing null, undefined, BigInt, and symbols', () => {
+  it('round-trips arrays containing null, undefined, BigInt, and symbols', () => {
     const rows = [
       { a: null, b: undefined, c: 1n, d: Symbol.for('r') },
       { a: null, b: undefined, c: -2n, d: Symbol.iterator },
     ];
     for (let i = 0; i < 4; i++) {
-      const out = decodeFastMany(encodeFastMany(rows));
+      const out = decodeFast<typeof rows>(encodeFast(rows));
       expect(out[0]!.a).toBeNull();
       expect(Object.hasOwn(out[0]!, 'b')).toBe(true);
       expect(out[0]!.b).toBeUndefined();
@@ -191,14 +191,14 @@ describe('field-header encoder', () => {
       expect(out[1]!.d).toBe(Symbol.iterator);
     }
     const zeroPayloadRows = [{ a: null }, { a: null }];
-    const frame = encodeFastMany(zeroPayloadRows);
+    const frame = encodeFast(zeroPayloadRows);
     expect(frame[0]).toBe(0);
     expect(frame[1]).toBe(0xfe);
     expect(frame[2]).toBe(2); // heterogeneous/recursive fallback keeps >= 1 byte per row
-    expect(decodeFastMany(frame)).toEqual(zeroPayloadRows);
-    const local = Symbol('many-local');
-    const localOut = decodeFastMany(encodeFastMany([{ s: local }, { s: local }])) as Array<{ s: symbol }>;
-    expect(localOut[0]!.s.description).toBe('many-local');
+    expect(decodeFast<typeof zeroPayloadRows>(frame)).toEqual(zeroPayloadRows);
+    const local = Symbol('local-sym');
+    const localOut = decodeFast<Array<{ s: symbol }>>(encodeFast([{ s: local }, { s: local }]));
+    expect(localOut[0]!.s.description).toBe('local-sym');
   });
 
   it('round-trips Date, Map, Set, and typed arrays on warm paths', () => {
@@ -286,7 +286,7 @@ describe('field-header encoder', () => {
       { id: 2, m: new Map(), s: new Set([3]) },
     ];
     for (let i = 0; i < 4; i++) {
-      const flatOut = decodeFastMany(encodeFastMany(flatRows)) as Array<{ d: Date; t: Int16Array | Float32Array }>;
+      const flatOut = decodeFast<Array<{ d: Date; t: Int16Array | Float32Array }>>(encodeFast(flatRows));
       expect(flatOut[0]!.d).toBeInstanceOf(Date);
       expect(flatOut[0]!.d.getTime()).toBe(date.getTime());
       expect(flatOut[0]!.t).toBeInstanceOf(Int16Array);
@@ -294,7 +294,7 @@ describe('field-header encoder', () => {
       expect(Number.isNaN(flatOut[1]!.d.getTime())).toBe(true);
       expect(flatOut[1]!.t).toBeInstanceOf(Float32Array);
       expect([...flatOut[1]!.t]).toEqual([1.5]);
-      const compOut = decodeFastMany(encodeFastMany(compositeRows)) as Array<{ m: Map<unknown, unknown>; s: Set<unknown> }>;
+      const compOut = decodeFast<Array<{ m: Map<unknown, unknown>; s: Set<unknown> }>>(encodeFast(compositeRows));
       expect(compOut[0]!.m).toBeInstanceOf(Map);
       expect(compOut[0]!.m.get('a')).toBe(1);
       expect([...compOut[0]!.s]).toEqual([1, 2]);
@@ -461,16 +461,16 @@ describe('field-header encoder', () => {
       score: i + 0.5,
       flag: i % 2 === 0,
     }));
-    expect(decodeFastMany(encodeFastMany(rows))).toEqual(rows);
+    expect(decodeFast<typeof rows>(encodeFast(rows))).toEqual(rows);
 
     const trailingStrRows = Array.from({ length: 20 }, (_, i) => ({
       count: i,
       text: `${i}-${'y'.repeat(5000)}`,
     }));
-    expect(decodeFastMany(encodeFastMany(trailingStrRows))).toEqual(trailingStrRows);
+    expect(decodeFast<typeof trailingStrRows>(encodeFast(trailingStrRows))).toEqual(trailingStrRows);
 
     const manyNumeric = Array.from({ length: 10_000 }, (_, i) => ({ a: i, b: i * 0.5 }));
-    expect(decodeFastMany(encodeFastMany(manyNumeric))).toEqual(manyNumeric);
+    expect(decodeFast<typeof manyNumeric>(encodeFast(manyNumeric))).toEqual(manyNumeric);
   });
 
   it('produces identical bytes on every sighting of a layout', () => {
@@ -500,7 +500,7 @@ describe('field-header encoder', () => {
     const tooWide: Record<string, unknown> = {};
     for (let i = 0; i < 4097; i++) tooWide[`f${i}`] = i;
     expect(() => encodeFast(tooWide)).toThrowError(/Too many fields/);
-    expect(() => encodeFastMany([tooWide])).toThrowError(/Too many fields/);
+    expect(() => encodeFast([tooWide])).toThrowError(/Too many fields/);
   });
 
   it('ignores enumerable properties added to Object.prototype', () => {
@@ -552,43 +552,45 @@ describe('field-header encoder', () => {
     expect(decodeFast(encodeFast(sameKeysDifferentOrder))).toEqual(sameKeysDifferentOrder);
   });
 
-  it('round-trips homogeneous and heterogeneous collections in one frame', () => {
+  it('round-trips homogeneous and heterogeneous arrays in one frame', () => {
     const rows = Array.from({ length: 25 }, (_, i) => ({
       id: i + 1,
       score: i % 5 === 0 ? i : i * 1.5,
       active: i % 2 === 0,
       label: i % 3 === 0 ? `значение-${i}` : `row-${i}`,
     }));
-    const frame = encodeFastMany(rows).slice();
-    // Second call exercises validated single-pass fast path.
-    expect(Array.from(encodeFastMany(rows))).toEqual(Array.from(frame));
-    expect(decodeFastMany(frame)).toEqual(rows);
-    expect(Object.keys(decodeFastMany(frame)[0]!)).toEqual(['id', 'score', 'active', 'label']);
+    const frame = encodeFast(rows).slice();
+    expect(Array.from(encodeFast(rows))).toEqual(Array.from(frame));
+    expect(decodeFast<typeof rows>(frame)).toEqual(rows);
+    expect(Object.keys(decodeFast<typeof rows>(frame)[0]!)).toEqual(['id', 'score', 'active', 'label']);
 
-    // Int-to-float promotion when lastManyShape was previously I32.
-    expect(decodeFastMany(encodeFastMany([{ v: 1 }, { v: 2 }]))).toEqual([{ v: 1 }, { v: 2 }]);
-    expect(decodeFastMany(encodeFastMany([{ v: 1 }, { v: 2.5 }]))).toEqual([{ v: 1 }, { v: 2.5 }]);
+    // Int-to-float promotion for numeric fields.
+    expect(decodeFast<Array<{ v: number }>>(encodeFast([{ v: 1 }, { v: 2 }]))).toEqual([{ v: 1 }, { v: 2 }]);
+    expect(decodeFast<Array<{ v: number }>>(encodeFast([{ v: 1 }, { v: 2.5 }]))).toEqual([{ v: 1 }, { v: 2.5 }]);
 
-    expect(decodeFastMany(encodeFastMany([]))).toEqual([]);
-    expect(decodeFastMany(encodeFastMany([{}, {}]))).toEqual([{}, {}]);
-    expect(() => encodeFastMany([{} as Record<string, unknown>, [] as unknown as Record<string, unknown>])).toThrowError(/plain objects/);
+    expect(decodeFast<unknown[]>(encodeFast([]))).toEqual([]);
+    expect(decodeFast<unknown[]>(encodeFast([{}, {}]))).toEqual([{}, {}]);
+    expect(decodeFast<unknown[]>(encodeFast([{}, []]))).toEqual([{}, []]);
 
-    expect(decodeFastMany(encodeFastMany([{ a: 1 }, { a: 'x' }]))).toEqual([{ a: 1 }, { a: 'x' }]);
-    expect(decodeFastMany(encodeFastMany([{ a: 1 }, { b: 1 }]))).toEqual([{ a: 1 }, { b: 1 }]);
-    expect(decodeFastMany(encodeFastMany([{ a: 1 }, { a: 1, b: 2 }]))).toEqual([{ a: 1 }, { a: 1, b: 2 }]);
+    expect(decodeFast<Array<Record<string, unknown>>>(encodeFast([{ a: 1 }, { a: 'x' }]))).toEqual([{ a: 1 }, { a: 'x' }]);
+    expect(decodeFast<Array<Record<string, unknown>>>(encodeFast([{ a: 1 }, { b: 1 }]))).toEqual([{ a: 1 }, { b: 1 }]);
+    expect(decodeFast<Array<Record<string, unknown>>>(encodeFast([{ a: 1 }, { a: 1, b: 2 }]))).toEqual([{ a: 1 }, { a: 1, b: 2 }]);
   });
 
-  it('rejects malformed collection frames', () => {
+  it('rejects malformed homogeneous array frames', () => {
     const rows = [{ id: 1, name: 'a' }, { id: 2, name: 'b' }];
-    const frame = encodeFastMany(rows).slice();
-    expect(() => decodeFastMany(frame.subarray(0, frame.byteLength - 1))).toThrowError();
+    const frame = encodeFast(rows).slice();
+    expect(frame[0]).toBe(0);
+    expect(frame[1]).toBe(0xfe);
+    expect(frame[2]).toBe(1); // kind 1 shared-header object array
+    expect(() => decodeFast(frame.subarray(0, frame.byteLength - 1))).toThrowError();
     const trailing = new Uint8Array(frame.byteLength + 1);
     trailing.set(frame);
-    expect(() => decodeFastMany(trailing)).toThrowError(/trailing/);
+    expect(() => decodeFast(trailing)).toThrowError(/trailing/);
     const inflated = new Uint8Array(frame);
-    // Header: [I32,'id',0] + [STR,'name',0] + final 0 = 11 bytes, then uint32 count.
-    new DataView(inflated.buffer).setUint32(11, 1_000_000, true);
-    expect(() => decodeFastMany(inflated)).toThrowError(/remaining input/);
+    // Prefix 00 FE kind=1 (3 bytes), header [I32,'id',0] + [STR,'name',0] + final 0 = 11 bytes.
+    new DataView(inflated.buffer).setUint32(14, 1_000_000, true);
+    expect(() => decodeFast(inflated)).toThrowError(/remaining input/);
   });
 
   it('round-trips root arrays through fast paths and rejects malformed array frames', () => {
@@ -614,7 +616,6 @@ describe('field-header encoder', () => {
     expect(() => decodeFast(new Uint8Array([0, 0xfe]))).toThrowError(/array kind/i);
     expect(() => decodeFast(new Uint8Array([0, 0xfe, 0, 0, 0, 0, 0, 1]))).toThrowError(/trailing/);
     expect(() => decodeFast(new Uint8Array([0, 0xfe, 3, 4, 0x40, 0x42, 0x0f, 0x00]))).toThrowError();
-    expect(() => decodeFastMany(encodeFast([1, 2, 3]))).toThrowError(/objects/);
-    expect(decodeFastMany(encodeFast([{ a: 1 }, { a: 2 }]))).toEqual([{ a: 1 }, { a: 2 }]);
+    expect(decodeFast<Array<Record<string, unknown>>>(encodeFast([{ a: 1 }, { a: 2 }]))).toEqual([{ a: 1 }, { a: 2 }]);
   });
 });

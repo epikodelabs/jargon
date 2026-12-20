@@ -1,6 +1,6 @@
 /// <reference types="jasmine" />
 
-import { decodeFast, decodeFastMany, encodeFast, encodeFastMany } from '../src/codec.js';
+import { decodeFast, encodeFast } from '../src/codec.js';
 
 describe('codec.ts stress benchmarks (informational)', () => {
   it('stress benchmarks all codec.ts methods with stable medians (informational)', async () => {
@@ -251,29 +251,29 @@ describe('codec.ts stress benchmarks (informational)', () => {
     ];
 
     for (const { name, rows } of manyCases) {
-      const frame = encodeFastMany(rows).slice();
-      expect(decodeFastMany(frame)).toEqual(rows);
+      const frame = encodeFast(rows).slice();
+      expect(decodeFast(frame)).toEqual(rows);
       const items = rows.length > 0 ? rows.length : 1;
-      record('encodeFastMany', name, items, frame.byteLength, () => encodeFastMany(rows));
-      record('decodeFastMany', name, items, frame.byteLength, () => decodeFastMany(frame));
+      record('encodeFast', name, items, frame.byteLength, () => encodeFast(rows));
+      record('decodeFast', name, items, frame.byteLength, () => decodeFast(frame));
     }
 
     {
-      const frame = encodeFastMany(mixed1000Rows).slice();
+      const frame = encodeFast(mixed1000Rows).slice();
       const padded = new Uint8Array(frame.byteLength + 16);
       padded.set(frame, 8);
       const offsetView = padded.subarray(8, 8 + frame.byteLength);
-      expect(decodeFastMany(offsetView)).toEqual(mixed1000Rows);
-      record('decodeFastMany', 'mixed 1000 rows x 6 fields [offset view]', 1000, frame.byteLength,
-        () => decodeFastMany(offsetView));
+      expect(decodeFast(offsetView)).toEqual(mixed1000Rows);
+      record('decodeFast', 'mixed 1000 rows x 6 fields [offset view]', 1000, frame.byteLength,
+        () => decodeFast(offsetView));
 
       const smallRows = makeRows('mixed', 6, 10);
-      const smallFrame = encodeFastMany(smallRows).slice();
+      const smallFrame = encodeFast(smallRows).slice();
       const arrayBuffer = new ArrayBuffer(smallFrame.byteLength);
       new Uint8Array(arrayBuffer).set(smallFrame);
-      expect(decodeFastMany(arrayBuffer)).toEqual(smallRows);
-      record('decodeFastMany', 'small mixed (10 rows x 6 fields) [ArrayBuffer]', 10, smallFrame.byteLength,
-        () => decodeFastMany(arrayBuffer));
+      expect(decodeFast(arrayBuffer)).toEqual(smallRows);
+      record('decodeFast', 'small mixed (10 rows x 6 fields) [ArrayBuffer]', 10, smallFrame.byteLength,
+        () => decodeFast(arrayBuffer));
     }
 
     expect(results.length).toBeGreaterThan(60);

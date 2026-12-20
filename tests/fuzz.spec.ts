@@ -1,6 +1,6 @@
 /// <reference types="jasmine" />
 
-import { decodeFast, decodeFastMany, encodeFast, encodeFastMany } from '../src/index.js';
+import { decodeFast, encodeFast } from '../src/index.js';
 
 type Obj = Record<string, unknown>;
 
@@ -238,12 +238,12 @@ describe('seeded fuzz properties', () => {
         let back: Obj[];
         try {
           rows = randRows();
-          back = decodeFastMany(encodeFastMany(rows));
+          back = decodeFast<Obj[]>(encodeFast(rows));
         } catch (e) {
-          note(`[A] seed=${seed} case=${i} many: unexpected throw: ${errorText(e)}`);
+          note(`[A] seed=${seed} case=${i} array: unexpected throw: ${errorText(e)}`);
           continue;
         }
-        const diff = mismatch(back, rows, `[A] seed=${seed} case=${i} many`);
+        const diff = mismatch(back, rows, `[A] seed=${seed} case=${i} array`);
         if (diff !== null) note(diff);
       }
     }
@@ -293,14 +293,8 @@ describe('seeded fuzz properties', () => {
 
     for (let i = 0; i < N_B && failures.length < 5; i++) {
       let frame: Uint8Array;
-      let many = false;
       try {
-        if (chance(0.5)) {
-          frame = encodeFast(randTree()).slice();
-        } else {
-          frame = encodeFastMany(randRows()).slice();
-          many = true;
-        }
+        frame = chance(0.5) ? encodeFast(randTree()).slice() : encodeFast(randRows()).slice();
       } catch {
         continue;
       }
@@ -309,7 +303,7 @@ describe('seeded fuzz properties', () => {
       let thrown: unknown;
       let back: unknown;
       try {
-        back = many ? decodeFastMany(bad) : decodeFast(bad);
+        back = decodeFast(bad);
       } catch (e) {
         didThrow = true;
         thrown = e;
@@ -323,14 +317,14 @@ describe('seeded fuzz properties', () => {
 
     for (let i = 0; i < INFLATE_CASES && failures.length < 5; i++) {
       const rows = new Array<Obj>(ri(50)).fill({});
-      const frame = encodeFastMany(rows).slice();
+      const frame = encodeFast(rows).slice();
       for (let off = 0; off < Math.min(16, frame.length - 3); off++) {
         const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
         dv.setUint32(off, 0xfffffff0, true);
         let didThrow = false;
         let thrown: unknown;
         try {
-          decodeFastMany(frame);
+          decodeFast(frame);
         } catch (e) {
           didThrow = true;
           thrown = e;
@@ -394,7 +388,7 @@ describe('seeded fuzz properties', () => {
     expect(failures).toEqual([]);
   }, 60_000);
 
-  it('isolates many-frame getter drift or rejects it with an Error', () => {
+  it('isolates array-frame getter drift or rejects it with an Error', () => {
     const seed = SEED + 3;
     resetRng(seed);
     const failures: string[] = [];
@@ -422,7 +416,7 @@ describe('seeded fuzz properties', () => {
       let didThrow = false;
       let thrown: unknown;
       try {
-        back = decodeFastMany(encodeFastMany(rows));
+        back = decodeFast<Obj[]>(encodeFast(rows));
       } catch (e) {
         didThrow = true;
         thrown = e;
@@ -474,7 +468,7 @@ describe('seeded fuzz properties', () => {
         src: a,
         bytes: encodeFast(a).slice(),
         rowsSrc: [a],
-        rowsBytes: encodeFastMany([a]).slice(),
+        rowsBytes: encodeFast([a]).slice(),
       });
     }
     const churn: Obj[] = [];
@@ -501,8 +495,8 @@ describe('seeded fuzz properties', () => {
             note(diff);
             continue;
           }
-          if (!bytesEqual(encodeFastMany(anchor.rowsSrc), anchor.rowsBytes)) {
-            note(`[D] seed=${seed} case=${i}: anchor many-frame bytes drifted under churn`);
+          if (!bytesEqual(encodeFast(anchor.rowsSrc), anchor.rowsBytes)) {
+            note(`[D] seed=${seed} case=${i}: anchor array-frame bytes drifted under churn`);
           }
         }
       } catch (e) {

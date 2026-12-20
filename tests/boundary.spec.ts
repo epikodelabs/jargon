@@ -4,11 +4,9 @@ import {
   BinaryCodecError,
   decode,
   decodeFast,
-  decodeFastMany,
   defaultEncodeLimits,
   encode,
   encodeFast,
-  encodeFastMany,
 } from '../src/index.js';
 
 describe('boundary values and limits', () => {
@@ -26,7 +24,7 @@ describe('boundary values and limits', () => {
 
   it('enforces BigInt magnitude boundaries', () => {
     const max = (1n << (65535n * 8n)) - 1n;
-    expect(max.toString(16).length).toBe(65535 * 2);
+    expect(max.toString(16)).toHaveSize(65535 * 2);
     expect(decode<{ v: bigint }>(encode({ v: max })).v).toBe(max);
     expect(decode<{ v: bigint }>(encode({ v: -max })).v).toBe(-max);
     expect(() => encode({ v: 1n << (65535n * 8n) })).toThrowError(/uint16/);
@@ -52,7 +50,7 @@ describe('boundary values and limits', () => {
     expect(() => encode({ t: new Float64Array(1_000_001) })).toThrowError(/limit/);
     const oneMillion = decode<{ t: Uint8Array }>(encode({ t: new Uint8Array(1_000_000) })).t;
     expect(oneMillion).toHaveSize(1_000_000);
-    expect(() => decodeFastMany(new Uint8Array([0, 0x40, 0x42, 0x0f, 0x00])))
+    expect(() => decodeFast(new Uint8Array([0, 0xfe, 2, 0x40, 0x42, 0x0f, 0x00])))
       .toThrowError(/remaining input/i);
   });
 

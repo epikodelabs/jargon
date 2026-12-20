@@ -299,4 +299,4 @@ export function decode<T extends object = Record<string, unknown>>(
 }
 
 // Low-level fast paths are public for benchmarks and advanced callers.
-export { encodeFast, decodeFast, encodeFastMany, decodeFastMany } from './codec.js';
+export { encodeFast, decodeFast } from './codec.js';
