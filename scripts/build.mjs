@@ -15,7 +15,7 @@ function cleanDeclaration(text) {
     .replace(/^\/\/# sourceMappingURL=.*$/gm, '')
     .replace(/^import .* from '\.\/.*';?\s*$/gm, '')
     .replace(/^export \{.*\} from '\.\/.*';?\s*$/gm, '')
-    .replace(/^export \{ BinaryCodecError, type DecodeLimits, defaultDecodeLimits \};\s*$/gm, '')
+    .replace(/^export \{ BinaryCodecError \};\s*$/gm, '')
     .replace(/^export /gm, '')
     .trim();
 }
@@ -54,8 +54,8 @@ try {
   const declarations = [
     ...declarationParts,
     '',
-    'export { BinaryCodecError, defaultDecodeLimits, encodeTo, encode, decode, encodeManyTo, encodeMany, decodeMany, Writer, Reader, encodeFast, decodeFast, encodeFastMany, decodeFastMany };',
-    'export type { DecodeLimits, CollectionMode, EncodeOptions, EncodeManyOptions };',
+    'export { BinaryCodecError, defaultEncodeLimits, encodeTo, encode, decode, encodeManyTo, encodeMany, decodeMany, Writer, Reader, encodeFast, decodeFast, encodeFastMany, decodeFastMany };',
+    'export type { EncodeLimits, CollectionMode, EncodeOptions, EncodeManyOptions };',
     '',
   ].join('\n');
   await fs.writeFile(path.join(distDir, 'index.d.ts'), declarations);

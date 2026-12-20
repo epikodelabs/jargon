@@ -87,11 +87,12 @@ describe('cross-runtime behavior', () => {
   });
 
   it('reports malformed input and limit violations consistently', () => {
-    const bytes = encode({ a: [1, 2, 3], s: 'hello' });
+    const sample = { a: [1, 2, 3], s: 'hello' };
+    const bytes = encode(sample);
     expect(() => decode(bytes.subarray(0, bytes.byteLength - 1))).toThrow();
     expect(() => decode(new Uint8Array([...bytes, 0]))).toThrowError(/trailing/);
-    expect(() => decode(bytes, { limits: { maxBytes: 1 } })).toThrowError(BinaryCodecError);
-    expect(() => decode(bytes, { limits: { maxFields: 1 } })).toThrowError(BinaryCodecError);
+    expect(() => encode(sample, { limits: { maxBytes: 1 } })).toThrowError(BinaryCodecError);
+    expect(() => encode(sample, { limits: { maxFields: 1 } })).toThrowError(BinaryCodecError);
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
     expect(() => encode({ cyclic })).toThrowError(/Maximum encode depth exceeded/);

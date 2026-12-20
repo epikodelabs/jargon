@@ -278,8 +278,8 @@ describe('canonical boolean decoding', () => {
   });
 });
 
-describe('decoder support for extended values with limits', () => {
-  it('scans and decodes null, undefined, BigInt, and symbols under limits', () => {
+describe('encoder and decoder support for extended values with encode limits', () => {
+  it('encodes under limits and decodes null, undefined, BigInt, and symbols', () => {
     const local = Symbol('limited-local');
     const value = {
       nil: null,
@@ -295,8 +295,8 @@ describe('decoder support for extended values with limits', () => {
       set: new Set<unknown>([1, 'x', null]),
       typed: new Uint16Array([1, 65535]),
     };
-    const bytes = encode(value);
-    const out = decode<typeof value>(bytes, { limits: {} });
+    const bytes = encode(value, { limits: {} });
+    const out = decode<typeof value>(bytes);
     expect(out.nil).toBeNull();
     expect(Object.hasOwn(out, 'missing')).toBe(true);
     expect(out.missing).toBeUndefined();
@@ -320,35 +320,36 @@ describe('decoder support for extended values with limits', () => {
     expect(out.typed).toBeInstanceOf(Uint16Array);
     expect([...out.typed]).toEqual([1, 65535]);
 
-    expect(() => decode(new Uint8Array([9, 98, 0, 0, 2, 1, 0, 1]), { limits: {} }))
+    expect(() => decode(new Uint8Array([9, 98, 0, 0, 2, 1, 0, 1])))
       .toThrowError(/BigInt/);
-    expect(() => decode(new Uint8Array([9, 98, 0, 0, 0, 1, 0, 0]), { limits: {} }))
+    expect(() => decode(new Uint8Array([9, 98, 0, 0, 0, 1, 0, 0])))
       .toThrowError(/BigInt/);
-    expect(() => decode(new Uint8Array([10, 115, 0, 0, 4, 0, 0]), { limits: {} }))
+    expect(() => decode(new Uint8Array([10, 115, 0, 0, 4, 0, 0])))
       .toThrowError(/symbol/i);
-    expect(() => decode(new Uint8Array([14, 116, 0, 0, 11, 0, 0, 0, 0]), { limits: {} }))
+    expect(() => decode(new Uint8Array([14, 116, 0, 0, 11, 0, 0, 0, 0])))
       .toThrowError(/typed array/i);
-    expect(() => decode(new Uint8Array([12, 109, 0, 0, 0x40, 0x42, 0x0f, 0x00]), { limits: {} }))
+    expect(() => decode(new Uint8Array([12, 109, 0, 0, 0x40, 0x42, 0x0f, 0x00])))
       .toThrowError(/remaining input/i);
-    expect(() => decode(new Uint8Array([13, 115, 0, 0, 0x40, 0x42, 0x0f, 0x00]), { limits: {} }))
+    expect(() => decode(new Uint8Array([13, 115, 0, 0, 0x40, 0x42, 0x0f, 0x00])))
       .toThrowError(/remaining input/i);
   });
 });
 
-describe('DecodeLimits validation', () => {
-  it('rejects invalid values for every limit field before parsing', () => {
-    const single = encode({ a: 1 });
-    const many = encodeMany([{ a: 1 }]);
-    const badLimits: Array<Partial<import('../src/reader.js').DecodeLimits>> = [
+describe('EncodeLimits validation', () => {
+  it('rejects invalid values for every limit field before encoding', () => {
+    const single = { a: 1 };
+    const many = [{ a: 1 }];
+    const badLimits: Array<Partial<import('../src/index.js').EncodeLimits>> = [
       { maxBytes: Number.NaN },
       { maxDepth: -1 },
       { maxCollectionLength: Number.POSITIVE_INFINITY },
       { maxStringBytes: 1.5 },
+      { maxStringBytes: 65_536 },
       { maxFields: Number.NaN },
     ];
     for (const limits of badLimits) {
-      expect(() => decode(single, { limits })).toThrowError(/Invalid .* limit/);
-      expect(() => decodeMany(many, { limits })).toThrowError(/Invalid .* limit/);
+      expect(() => encode(single, { limits })).toThrowError(/Invalid .* limit/);
+      expect(() => encodeMany(many, { limits })).toThrowError(/Invalid .* limit/);
     }
   });
 });
@@ -435,14 +436,11 @@ describe('kind-1 array payload validation', () => {
       2, 0, 65, 66,
     ]);
     expect(() => decodeFast(nested)).toThrowError(/payload-bearing/);
-    expect(() => decodeFast(nested)).toThrowError(/payload-bearing/);
-    expect(() => decode(nested, { limits: {} })).toThrowError(/payload-bearing/);
+    expect(() => decode(nested)).toThrowError(/payload-bearing/);
 
     const composite = new Uint8Array([0, 0xfe, 1, 7, 120, 0, 0, 1, 0, 0, 0]);
     expect(() => decodeFastMany(composite)).toThrowError(/payload-bearing/);
-    expect(() => decodeFastMany(composite)).toThrowError(/payload-bearing/);
     expect(() => decodeMany(composite)).toThrowError(/payload-bearing/);
-    expect(() => decodeMany(composite, { limits: {} })).toThrowError(/payload-bearing/);
   });
 
   it('accepts zero-row kind-1 arrays and payload-bearing non-empty kind-1 arrays', () => {
@@ -476,7 +474,7 @@ describe('well-known symbol wire indices', () => {
     }
     const invalid = new Uint8Array([10, 115, 0, 0, 3, 1, 0, 15]);
     expect(() => decodeFast(invalid)).toThrowError(/symbol/i);
-    expect(() => decode(invalid, { limits: {} })).toThrowError(/symbol/i);
+    expect(() => decode(invalid)).toThrowError(/symbol/i);
   });
 });
 

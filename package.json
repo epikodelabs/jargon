@@ -23,7 +23,10 @@
   "type": "module",
   "sideEffects": false,
   "scripts": {
+    "dev": "npm run build && node server.mjs",
+    "start": "node server.mjs",
     "build": "node scripts/build.mjs && node scripts/finalize-dist.mjs",
+    "lint": "npm run typecheck",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "npm run test:unit && npm run test:roundtrip && npm run test:boundary && npm run test:regression && npm run test:fuzz && npm run test:property && npm run test:compatibility && npm run test:cross-runtime",
     "test:unit": "jasmine --spec tests/api.spec.ts && jasmine --spec tests/io.spec.ts && jasmine --spec tests/codec.spec.ts",

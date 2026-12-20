@@ -21,7 +21,7 @@ function indexOfBytes(haystack: ArrayBuffer | Uint8Array, needle: string, from =
 function containsBytes(haystack: ArrayBuffer | Uint8Array, needle: string): boolean {
   return indexOfBytes(haystack, needle) !== -1;
 }
-import { decode, decodeMany, decodeFast, decodeFastMany, encode, encodeMany, encodeFast, encodeFastMany } from '../src/index.js';
+import { decode, decodeMany, decodeFast, decodeFastMany, encode, encodeTo, encodeMany, encodeFast, encodeFastMany, Writer } from '../src/index.js';
 
 type User = { id: number; name: string; active: boolean; extra?: unknown };
 
@@ -313,23 +313,27 @@ describe('binary object codec', () => {
       expect(Object.is(colOut[1]!.score, -0)).toBe(true);
     });
 
-    it('enforces decode limits even when header caches were warmed', () => {
-      const bytes = encode({ aa: 1, bb: 2, cc: 3 });
-      decode(bytes);
-      expect(() => decode(bytes, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
-      expect(() => decode(bytes, { limits: { maxCollectionLength: 2 } })).toThrowError(/limit/i);
-      expect(() => decode(bytes, { limits: { maxStringBytes: 1 } })).toThrowError(/too long/i);
+    it('enforces encode limits even when shape caches were warmed', () => {
+      const flat = { aa: 1, bb: 2, cc: 3 };
+      encode(flat);
+      expect(() => encode(flat, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
+      expect(() => encode(flat, { limits: { maxCollectionLength: 2 } })).toThrowError(/limit/i);
+      expect(() => encode(flat, { limits: { maxStringBytes: 1 } })).toThrowError(/too long/i);
 
-      const nested = encode({ o: { aa: 1, bb: 2, cc: 3 } });
-      decode(nested);
-      expect(() => decode(nested, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
-      expect(() => decode(nested, { limits: { maxCollectionLength: 2 } })).toThrowError(/limit/i);
-      expect(() => decode(nested, { limits: { maxStringBytes: 1 } })).toThrowError(/maxStringBytes/);
+      const nested = { o: { aa: 1, bb: 2, cc: 3 } };
+      encode(nested);
+      expect(() => encode(nested, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
+      expect(() => encode(nested, { limits: { maxCollectionLength: 2 } })).toThrowError(/limit/i);
+      expect(() => encode(nested, { limits: { maxStringBytes: 1 } })).toThrowError(/maxStringBytes/);
 
-      const structArray = encode({ r: [{ aa: 1, bb: 2, cc: 3 }, { aa: 4, bb: 5, cc: 6 }] });
-      decode(structArray);
-      expect(() => decode(structArray, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
-      expect(() => decode(structArray, { limits: { maxStringBytes: 1 } })).toThrowError(/maxStringBytes/);
+      const structArray = { r: [{ aa: 1, bb: 2, cc: 3 }, { aa: 4, bb: 5, cc: 6 }] };
+      encode(structArray);
+      expect(() => encode(structArray, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
+      expect(() => encode(structArray, { limits: { maxStringBytes: 1 } })).toThrowError(/maxStringBytes/);
+
+      const writer = new Writer();
+      expect(() => encodeTo(flat, writer, { limits: { maxFields: 2 } })).toThrowError(/maxFields/);
+      expect(writer.length).toBe(0);
     });
 
     it('rejects unsupported function values consistently', () => {

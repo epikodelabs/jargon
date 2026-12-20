@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import { encode as jargonEncode, decode as jargonDecode } from '../dist/jargon/index.js';
 import { encode as msgpackEncode, decode as msgpackDecode } from '@msgpack/msgpack';

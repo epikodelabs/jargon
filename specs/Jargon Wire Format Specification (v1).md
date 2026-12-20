@@ -102,7 +102,7 @@ An encoder chooses the tag per value:
 
 ### 4.4 Strings
 
-`str16` is a `u16` byte length followed by that many UTF-8 bytes. The maximum length is **65,535 bytes**; an encoder MUST throw for longer string values. Strings may contain `U+0000`, because the length is explicit. Lone UTF-16 surrogates are replaced by `U+FFFD` at encode time. A decoder MUST reject malformed UTF-8 (fatal decoding, no replacement). Field names are the one place where a string is `NUL`-terminated instead of length-prefixed; field names do not have the `str16` 65,535-byte format limit, but are subject to caller-supplied `maxStringBytes` and overall `maxBytes` when decode limits are enabled.
+`str16` is a `u16` byte length followed by that many UTF-8 bytes. The maximum length is **65,535 bytes**; an encoder MUST throw for longer string values. Strings may contain `U+0000`, because the length is explicit. Lone UTF-16 surrogates are replaced by `U+FFFD` at encode time. A decoder MUST reject malformed UTF-8 (fatal decoding, no replacement). Field names are the one place where a string is `NUL`-terminated instead of length-prefixed; field names do not have the `str16` 65,535-byte format limit, but are subject to caller-supplied `maxStringBytes` and overall `maxBytes` when encode limits are enabled.
 
 ### 4.5 BigInt
 
@@ -308,19 +308,19 @@ A field named `__proto__` MUST be defined as an own data property on the decoded
 
 Exceeding an encode limit throws `RangeError` (depth, count, BigInt) or an error for strings. Cyclic structures exceed the depth cap and throw `RangeError`.
 
-### 8.2 Caller-supplied decode limits
+### 8.2 Caller-supplied encode limits
 
-The public `decode` and `decodeMany` APIs MAY accept caller limits for untrusted input. When `options.limits` is supplied, the reference API merges it with the defaults, validates the resulting values, and performs a pre-pass before allocating decoded results. `decodeFast` and `decodeFastMany` do not accept caller limits.
+The public `encode`, `encodeTo`, `encodeMany`, and `encodeManyTo` APIs accept optional `options.limits` (`EncodeLimits`). When supplied, the reference API merges it with `defaultEncodeLimits`, validates the resulting values before encoding, and validates the produced frame against those bounds before returning or writing into a caller `Writer`. `encodeFast`, `encodeFastMany`, `decode`, `decodeMany`, `decodeFast`, and `decodeFastMany` do not accept caller limits.
 
 | Limit | Default |
 | --- | --- |
 | `maxBytes` | 67,108,864 (64 MiB) |
 | `maxDepth` | 128 |
 | `maxCollectionLength` | 1,000,000 |
-| `maxStringBytes` | 16,777,216 (16 MiB), per individual field name, string value, or symbol byte sequence |
+| `maxStringBytes` | 65,535 (max `str16` encoded byte length), per individual field name, string value, or symbol byte sequence |
 | `maxFields` | 4,096 |
 
-`maxStringBytes` is a per-item ceiling, not a cumulative string budget. `maxBytes` is the total input-frame ceiling. Invalid limit values throw `BinaryCodecError` before parsing. When no limits are supplied, the public API skips the pre-pass and applies the implementation's fixed format caps and hard decode-depth cap; it does not implicitly enforce the caller-limit defaults (including the 64 MiB `maxBytes` ceiling).
+`maxStringBytes` is a per-item ceiling (up to 65,535 bytes), not a cumulative string budget. `maxBytes` is the total encoded-frame ceiling. Invalid limit values (including `maxStringBytes > 65,535`) throw `BinaryCodecError` before encoding. When no limits are supplied, the public API skips the limit check and applies the implementation's fixed format caps; it does not implicitly enforce the caller-limit defaults (including the 64 MiB `maxBytes` ceiling).
 
 ## 9. Extensibility and versioning
 
@@ -371,7 +371,7 @@ Breakdown of the payload after the header:
 
 ## 11. Security considerations
 
-Decoders handling untrusted input SHOULD always supply limits (section 8.2). The decoder checks counts against fixed caps and conservative minimum encoded sizes before allocating collection results. In particular, a non-empty kind-1 array cannot use a zero-payload shared header to allocate rows. These checks bound count-driven allocation relative to the input, but callers SHOULD still set `maxBytes`, `maxDepth`, `maxCollectionLength`, `maxStringBytes`, and `maxFields` to application-appropriate values. The `maxStringBytes` budget is per item, not cumulative. Cached header and decoder state in the reference implementation is bounded (256 entries each). Getters on source objects run during encoding in field order; the reference encoder isolates reentrant encoding and rejects type or prototype drift between its scan and write passes. It also rejects field-name collisions caused by UTF-8 replacement of lone surrogates, so it does not emit duplicate normalized header names.
+The decoder checks counts against fixed caps and conservative minimum encoded sizes before allocating collection results. In particular, a non-empty kind-1 array cannot use a zero-payload shared header to allocate rows. Producers can supply `maxBytes`, `maxDepth`, `maxCollectionLength`, `maxStringBytes`, and `maxFields` via `encode` / `encodeTo` / `encodeMany` / `encodeManyTo` `options.limits` (section 8.2). The `maxStringBytes` budget is per item, not cumulative. Cached header and decoder state in the reference implementation is bounded (256 entries each). Getters on source objects run during encoding in field order; the reference encoder isolates reentrant encoding and rejects type or prototype drift between its scan and write passes. It also rejects field-name collisions caused by UTF-8 replacement of lone surrogates, so it does not emit duplicate normalized header names.
 
 ## 12. Conformance clarifications
 
@@ -379,8 +379,8 @@ The following implementation details are normative for this v1 reference impleme
 
 1. **NUL and surrogate field names.** The encoder rejects `U+0000` in a field name. Lone UTF-16 surrogates are encoded as `U+FFFD`; if that normalization makes two distinct keys identical on the wire, encoding MUST fail. The decoder rejects duplicate decoded names.
 2. **Non-canonical array layouts.** Decoders accept the defined array kinds subject to their structural constraints; they do not require an incoming array to use the exact layout the reference encoder would have selected. Kind 1 with a non-zero count MUST have at least one payload-bearing field. Kind 3 is limited to bool, i32, f64, and string elements.
-3. **Depth accounting.** In the caller-limit pre-pass, an object-frame root starts at depth 0; each nested object, array, map, or set increments depth by one. A flat/composite collection's row header is the collection root record, so composite values in a row start at depth 1. A generic collection contains an array body, which itself occupies one depth level; its object rows are nested array elements. The unguarded decoder's hard cap counts decoded composite containers starting at 1, including the top-level object or collection array. Thus the caller-supplied `maxDepth` and the implementation hard cap use different origins; they are not numerically interchangeable.
+3. **Depth accounting.** In the caller-limit frame check, an object-frame root starts at depth 0; each nested object, array, map, or set increments depth by one. A flat/composite collection's row header is the collection root record, so composite values in a row start at depth 1. A generic collection contains an array body, which itself occupies one depth level; its object rows are nested array elements. The unguarded decoder's hard cap counts decoded composite containers starting at 1, including the top-level object or collection array. Thus the caller-supplied `maxDepth` and the implementation hard cap use different origins; they are not numerically interchangeable.
 4. **Empty nested arrays.** An empty array is kind 0. Kind-1 arrays with zero rows may be decoded, but the reference encoder does not select kind 1 for an empty array. Kind-1 arrays with one or more rows require at least one payload-bearing header field.
-5. **Field-name and string budgets.** `maxStringBytes` is checked per field name, string value, or symbol description/key during the limits pre-pass. It is not a cumulative budget. The `str16` value and symbol encodings independently impose their 65,535-byte wire limits; NUL-terminated field names do not have a 16-bit length field.
+5. **Field-name and string budgets.** `maxStringBytes` is checked per field name, string value, or symbol description/key during the encode limits check. It is not a cumulative budget. The `str16` value and symbol encodings independently impose their 65,535-byte wire limits; NUL-terminated field names do not have a 16-bit length field.
 
 These clarifications replace the earlier open questions; the v1 fixture bytes in section 10 remain unchanged.

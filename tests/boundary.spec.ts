@@ -6,7 +6,7 @@ import {
   decodeMany,
   decodeFast,
   decodeFastMany,
-  defaultDecodeLimits,
+  defaultEncodeLimits,
   encode,
   encodeMany,
   encodeFast,
@@ -68,28 +68,30 @@ describe('boundary values and limits', () => {
     expect(within.root).toBeDefined();
     expect(() => encode({ root: buildAlternating(600) })).toThrowError(/Maximum encode depth exceeded/);
 
-    const nested = encode({ a: { b: { c: 1 } } });
-    expect(() => decode(nested, { limits: { maxDepth: 0 } })).toThrowError(/maxDepth/);
-    expect(() => decode(nested, { limits: { maxDepth: 1 } })).toThrowError(/maxDepth/);
-    expect(decode(nested, { limits: { maxDepth: 4 } })).toEqual({ a: { b: { c: 1 } } });
+    const nested = { a: { b: { c: 1 } } };
+    expect(() => encode(nested, { limits: { maxDepth: 0 } })).toThrowError(/maxDepth/);
+    expect(() => encode(nested, { limits: { maxDepth: 1 } })).toThrowError(/maxDepth/);
+    expect(decode(encode(nested, { limits: { maxDepth: 4 } }))).toEqual({ a: { b: { c: 1 } } });
   });
 
-  it('enforces decode-limit boundaries', () => {
-    expect(defaultDecodeLimits).toEqual({
+  it('enforces encode-limit boundaries', () => {
+    expect(defaultEncodeLimits).toEqual({
       maxBytes: 64 * 1024 * 1024,
       maxDepth: 128,
       maxCollectionLength: 1_000_000,
-      maxStringBytes: 16 * 1024 * 1024,
+      maxStringBytes: 65_535,
       maxFields: 4096,
     });
-    const bytes = encode({ s: 'abc', a: [1, 2] });
-    expect(decode(bytes, { limits: { maxBytes: bytes.byteLength } })).toEqual({ s: 'abc', a: [1, 2] });
-    expect(() => decode(bytes, { limits: { maxBytes: bytes.byteLength - 1 } })).toThrowError(/maxBytes/);
-    expect(() => decode(bytes, { limits: { maxStringBytes: 2 } })).toThrowError(/maxStringBytes|too long/i);
-    expect(() => decode(bytes, { limits: { maxCollectionLength: 1 } })).toThrowError(/limit/i);
-    expect(() => decode(bytes, { limits: { maxFields: 1 } })).toThrowError(/maxFields/);
-    expect(() => decode(bytes, { limits: { maxDepth: Number.NaN } })).toThrowError(BinaryCodecError);
-    expect(() => decodeMany(encodeMany([{ a: 1 }]), { limits: { maxBytes: Number.POSITIVE_INFINITY } }))
+    const sample = { s: 'abc', a: [1, 2] };
+    const bytes = encode(sample);
+    expect(decode(encode(sample, { limits: { maxBytes: bytes.byteLength } }))).toEqual(sample);
+    expect(() => encode(sample, { limits: { maxBytes: bytes.byteLength - 1 } })).toThrowError(/maxBytes/);
+    expect(() => encode(sample, { limits: { maxStringBytes: 2 } })).toThrowError(/maxStringBytes|too long/i);
+    expect(() => encode(sample, { limits: { maxStringBytes: 65_536 } })).toThrowError(BinaryCodecError);
+    expect(() => encode(sample, { limits: { maxCollectionLength: 1 } })).toThrowError(/limit/i);
+    expect(() => encode(sample, { limits: { maxFields: 1 } })).toThrowError(/maxFields/);
+    expect(() => encode(sample, { limits: { maxDepth: Number.NaN } })).toThrowError(BinaryCodecError);
+    expect(() => encodeMany([{ a: 1 }], { limits: { maxBytes: Number.POSITIVE_INFINITY } }))
       .toThrowError(BinaryCodecError);
   });
 });

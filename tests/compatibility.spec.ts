@@ -1,7 +1,7 @@
 /// <reference types="jasmine" />
 
 import {
-  defaultDecodeLimits,
+  defaultEncodeLimits,
   decode,
   decodeMany,
   decodeFast,
@@ -92,12 +92,12 @@ describe('wire-format compatibility v1', () => {
     expect([...extended.typed]).toEqual([3, 4]);
   });
 
-  it('keeps public API and decode-limit defaults compatible', () => {
-    expect(defaultDecodeLimits).toEqual({
+  it('keeps public API and encode-limit defaults compatible', () => {
+    expect(defaultEncodeLimits).toEqual({
       maxBytes: 67_108_864,
       maxDepth: 128,
       maxCollectionLength: 1_000_000,
-      maxStringBytes: 16_777_216,
+      maxStringBytes: 65_535,
       maxFields: 4096,
     });
     const frame = fromHex(FIXTURES.object.hex);

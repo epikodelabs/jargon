@@ -61,13 +61,13 @@ const restored = decode<typeof payload>(encode(payload));
 | Function | Returns | Description |
 | --- | --- | --- |
 | `encode(value, options?)` | `Uint8Array` | Encode a single object |
-| `decode<T>(input, options?)` | `T` | Decode a single object |
+| `decode<T>(input)` | `T` | Decode a single object |
 | `encodeMany(values, options?)` | `ArrayBuffer` | Encode a collection |
-| `decodeMany<T>(input, options?)` | `T[]` | Decode a collection |
+| `decodeMany<T>(input)` | `T[]` | Decode a collection |
 | `encodeTo(value, writer, options?)` | `Uint8Array` | Encode into a `Writer` view |
 | `encodeManyTo(values, writer, options?)` | `Uint8Array` | Encode a collection into a `Writer` view |
 
-`decode` / `decodeMany` accept `Uint8Array` or `ArrayBuffer`. `mode?: 'tuples' | 'columns'` is accepted for compatibility (frames are always row-oriented); `omitFieldNames` is rejected.
+`decode` / `decodeMany` accept `Uint8Array` or `ArrayBuffer`. `mode?: 'tuples' | 'columns'` is accepted for compatibility (frames are always row-oriented); `omitFieldNames` is rejected. `options.limits` enforces `EncodeLimits` during encoding.
 
 ## Supported values and round-trip guarantees
 
@@ -125,12 +125,12 @@ Measured with [scripts/bench-formats.mjs](scripts/bench-formats.mjs) (`npm run b
 
 Among the schema-less, non-native JavaScript codecs measured here, Jargon is fastest for encode, decode, and round trip at both 6 and 30 fields. For the full 40-workload Jargon-vs-JSON suite, run `npm run bench`. Jargon and JSON differ semantically for values such as `-0`, `NaN`, `Infinity`, typed arrays, or unsupported types; benchmark fixtures use compatible values.
 
-## Decode limits and safety
+## Encode limits and safety
 
-Pass `limits` to `decode` / `decodeMany` for untrusted input:
+Pass `limits` to `encode`, `encodeTo`, `encodeMany`, or `encodeManyTo` to enforce size, depth, field-count, and collection ceilings when producing frames:
 
 ```ts
-decode(bytes, { limits: { maxBytes: 1024 * 1024, maxDepth: 32, maxCollectionLength: 10_000 } });
+encode(value, { limits: { maxBytes: 1024 * 1024, maxDepth: 32, maxCollectionLength: 10_000 } });
 ```
 
 | Limit | Default |
@@ -138,14 +138,14 @@ decode(bytes, { limits: { maxBytes: 1024 * 1024, maxDepth: 32, maxCollectionLeng
 | `maxBytes` | 64 MiB |
 | `maxDepth` | 128 |
 | `maxCollectionLength` | 1,000,000 |
-| `maxStringBytes` | 16 MiB |
+| `maxStringBytes` | 65,535 bytes |
 | `maxFields` | 4096 |
 
-Invalid limits throw `BinaryCodecError` before parsing. With limits supplied, validation rejects malformed frames and collection amplification before allocation; without limits the fast path skips that prepass while fixed format caps still apply.
+Invalid limits throw `BinaryCodecError` before encoding. When `limits` is supplied, the encoded frame is validated against those bounds before returning or writing to a `Writer`; when omitted, fixed format caps still apply. `decode` and `decodeMany` always enforce the fixed format caps and count/input-size checks.
 
 ## Advanced
 
 - `encodeFast`, `encodeFastMany` — encode into reusable internal buffers and return views; copy (e.g. `.slice()`) before keeping results across later calls.
-- `decodeFast`, `decodeFastMany` — decode without the limits prepass.
+- `decodeFast`, `decodeFastMany` — low-level aliases for decoding frames.
 - `Writer`, `Reader` — independent general-purpose binary primitives; they do not use the object-frame format.
-- `BinaryCodecError`, `DecodeLimits`, `defaultDecodeLimits` — error and limit types.
+- `BinaryCodecError`, `EncodeLimits`, `defaultEncodeLimits` — error and limit types.

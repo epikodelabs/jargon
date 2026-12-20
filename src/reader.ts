@@ -7,7 +7,7 @@ const f64ScratchU8 = new Uint8Array(f64ScratchBuf);
 const f64ScratchF64 = new Float64Array(f64ScratchBuf);
 const f64ScratchDv = new DataView(f64ScratchBuf);
 
-export interface DecodeLimits {
+export interface ReaderLimits {
   maxBytes: number;
   maxDepth: number;
   maxCollectionLength: number;
@@ -15,20 +15,20 @@ export interface DecodeLimits {
   maxFields: number;
 }
 
-export const defaultDecodeLimits: DecodeLimits = {
+export const defaultReaderLimits: ReaderLimits = {
   maxBytes: 64 * 1024 * 1024,
   maxDepth: 128,
   maxCollectionLength: 1_000_000,
-  maxStringBytes: 16 * 1024 * 1024,
+  maxStringBytes: 65_535,
   maxFields: 4096,
 };
 
-const DECODE_LIMIT_NAMES: readonly (keyof DecodeLimits)[] = [
+const READER_LIMIT_NAMES: readonly (keyof ReaderLimits)[] = [
   'maxBytes', 'maxDepth', 'maxCollectionLength', 'maxStringBytes', 'maxFields',
 ];
 
-export function validateDecodeLimits(limits: DecodeLimits): void {
-  for (const name of DECODE_LIMIT_NAMES) {
+export function validateReaderLimits(limits: ReaderLimits): void {
+  for (const name of READER_LIMIT_NAMES) {
     const value = limits[name];
     if (!Number.isSafeInteger(value) || value < 0) {
       throw new BinaryCodecError(`Invalid ${name} limit`);
@@ -86,11 +86,11 @@ export class Reader {
 
   constructor(
     readonly data: Uint8Array,
-    readonly limits: DecodeLimits = defaultDecodeLimits,
+    readonly limits: ReaderLimits = defaultReaderLimits,
     start = 0,
     end = data.byteLength,
   ) {
-    validateDecodeLimits(limits);
+    validateReaderLimits(limits);
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > data.byteLength) {
       throw new BinaryCodecError('Invalid reader range');
     }
