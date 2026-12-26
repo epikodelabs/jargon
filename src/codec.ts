@@ -306,13 +306,6 @@ const state: EncodeState = {
   pos: 0,
   depth: 0,
 };
-// Mark the buffer-holding fields mutable before anything is optimized. V8 treats
-// object-literal fields as const until their first write; grow() reassigns these
-// later, and that constness change would deoptimize every hot encoder mid-run.
-state.buf = state.buf;
-state.ab = state.ab;
-state.dv = state.dv;
-state.nbuf = state.nbuf;
 
 // Prototype-pollution guard for the compiled encoders. The generated key checks
 // compare for-in output against the expected own-key sequence, but for-in also
@@ -1697,10 +1690,12 @@ function withIsolatedEncodeState<T>(run: () => T): T {
   }
 }
 
-function encodeFastCore(value: Record<string, unknown>): Uint8Array { // NOSONAR: hot-path state machine
+function encodeFastCore(value: Record<string, unknown> | readonly unknown[]): Uint8Array { // NOSONAR: hot-path state machine
   if (value === null || typeof value !== 'object') {
     throw new TypeError('Expected a plain object');
   }
+  if (Array.isArray(value)) return encodeArrayRoot(value);
+  value = value as Record<string, unknown>;
   state.depth = 0;
   const proto = Object.getPrototypeOf(value);
   if (proto !== OBJ_PROTO && proto !== null) {
@@ -1803,7 +1798,18 @@ function encodeFastCore(value: Record<string, unknown>): Uint8Array { // NOSONAR
     if (hp + 2 + kl > cap) { grow(hp, hp + 2 + kl); buf = state.buf; dv = state.dv; nbuf = state.nbuf; cap = buf.byteLength; }
     buf[hp++] = type;
     hash = Math.imul(hash ^ type, 0x85ebca6b);
-    for (let j = 0; j < kl; j++) {
+    let j = 0;
+    for (; j + 1 < kl; j += 2) {
+      const c0 = key.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
+      const c1 = key.charCodeAt(j + 1); // NOSONAR: UTF-16 code-unit loop
+      if (((c0 - 1) | (c1 - 1) | (0x7f - (c0 | c1))) < 0) break;
+      const pair = c0 | (c1 << 8);
+      dv.setUint16(hp, pair, true);
+      hp += 2;
+      hash = Math.imul(hash ^ pair, 0x85ebca6b);
+      hash = (hash << 13) | (hash >>> 19);
+    }
+    for (; j < kl; j++) {
       const c = key.charCodeAt(j); // NOSONAR: UTF-16 code-unit loop
       if (((c - 1) >>> 0) >= 0x7f) {
         if (!hasSurrogateKey && hasLoneSurrogateKey(key)) hasSurrogateKey = true;
@@ -1887,22 +1893,21 @@ function encodeArrayRootLen(value: readonly unknown[]): number {
 }
 
 export function encodeFast(value: Record<string, unknown> | readonly unknown[]): Uint8Array {
-  if (encodeActive) {
-    return withIsolatedEncodeState(() =>
-      Array.isArray(value) ? encodeArrayRoot(value) : encodeFastCore(value as Record<string, unknown>));
-  }
+  if (encodeActive) return withIsolatedEncodeState(() => encodeFastCore(value));
   encodeActive = true;
   try {
-    return Array.isArray(value) ? encodeArrayRoot(value) : encodeFastCore(value as Record<string, unknown>);
+    return encodeFastCore(value);
   } finally {
     encodeActive = false;
   }
 }
 
-function encodeFastCoreLen(value: Record<string, unknown>): number {
+function encodeFastCoreLen(value: Record<string, unknown> | readonly unknown[]): number {
   if (value === null || typeof value !== 'object') {
     throw new TypeError('Expected a plain object');
   }
+  if (Array.isArray(value)) return encodeArrayRootLen(value);
+  value = value as Record<string, unknown>;
   state.depth = 0;
   const proto = Object.getPrototypeOf(value);
   if (proto !== OBJ_PROTO && proto !== null) {
@@ -1951,13 +1956,10 @@ function copyStateBufToOwned(len: number): Uint8Array {
 
 /** Encodes a single object directly into an independent Uint8Array without an intermediate subarray view. */
 export function encodeFastCopy(value: Record<string, unknown> | readonly unknown[]): Uint8Array {
-  if (encodeActive) {
-    return withIsolatedEncodeState(() =>
-      copyStateBufToOwned(Array.isArray(value) ? encodeArrayRootLen(value) : encodeFastCoreLen(value as Record<string, unknown>)));
-  }
+  if (encodeActive) return withIsolatedEncodeState(() => copyStateBufToOwned(encodeFastCoreLen(value)));
   encodeActive = true;
   try {
-    return copyStateBufToOwned(Array.isArray(value) ? encodeArrayRootLen(value) : encodeFastCoreLen(value as Record<string, unknown>));
+    return copyStateBufToOwned(encodeFastCoreLen(value));
   } finally {
     encodeActive = false;
   }

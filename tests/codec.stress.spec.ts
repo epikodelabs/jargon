@@ -252,7 +252,7 @@ describe('codec.ts stress benchmarks (informational)', () => {
 
     for (const { name, rows } of manyCases) {
       const frame = encodeFast(rows).slice();
-      expect(decodeFast(frame)).toEqual(rows);
+      expect(decodeFast<Record<string, unknown>[]>(frame)).toEqual(rows);
       const items = rows.length > 0 ? rows.length : 1;
       record('encodeFast', name, items, frame.byteLength, () => encodeFast(rows));
       record('decodeFast', name, items, frame.byteLength, () => decodeFast(frame));
@@ -263,7 +263,7 @@ describe('codec.ts stress benchmarks (informational)', () => {
       const padded = new Uint8Array(frame.byteLength + 16);
       padded.set(frame, 8);
       const offsetView = padded.subarray(8, 8 + frame.byteLength);
-      expect(decodeFast(offsetView)).toEqual(mixed1000Rows);
+      expect(decodeFast<Record<string, unknown>[]>(offsetView)).toEqual(mixed1000Rows);
       record('decodeFast', 'mixed 1000 rows x 6 fields [offset view]', 1000, frame.byteLength,
         () => decodeFast(offsetView));
 
@@ -271,7 +271,7 @@ describe('codec.ts stress benchmarks (informational)', () => {
       const smallFrame = encodeFast(smallRows).slice();
       const arrayBuffer = new ArrayBuffer(smallFrame.byteLength);
       new Uint8Array(arrayBuffer).set(smallFrame);
-      expect(decodeFast(arrayBuffer)).toEqual(smallRows);
+      expect(decodeFast<Record<string, unknown>[]>(arrayBuffer)).toEqual(smallRows);
       record('decodeFast', 'small mixed (10 rows x 6 fields) [ArrayBuffer]', 10, smallFrame.byteLength,
         () => decodeFast(arrayBuffer));
     }
