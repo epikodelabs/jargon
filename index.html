@@ -1,0 +1,668 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jargon — Self-Describing Binary Format</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --ok: #15803d;
+      --err: #b91c1c;
+      --win-bg: rgba(21, 128, 61, 0.11);
+      --lose-win-bg: rgba(185, 28, 28, 0.09);
+      --code-bg: #f1f5f9;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --card: #1e293b;
+        --border: #334155;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --ok: #4ade80;
+        --err: #f87171;
+        --win-bg: rgba(74, 222, 128, 0.14);
+        --lose-win-bg: rgba(248, 113, 113, 0.14);
+        --code-bg: #0f172a;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    main {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+    }
+    header {
+      text-align: center;
+      margin-bottom: 32px;
+    }
+    header img {
+      max-width: 300px;
+      width: 100%;
+      height: auto;
+      margin-bottom: 12px;
+    }
+    header p {
+      margin: 0 auto;
+      max-width: 600px;
+      color: var(--muted);
+      font-size: 1rem;
+    }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    h2 {
+      margin: 0 0 12px;
+      font-size: 1.125rem;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 720px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    label {
+      display: block;
+      font-size: 0.875rem;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    textarea {
+      width: 100%;
+      min-height: 120px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--code-bg);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85rem;
+      resize: vertical;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-top: 12px;
+    }
+    button {
+      padding: 8px 14px;
+      border: 1px solid var(--accent);
+      border-radius: 6px;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.875rem;
+    }
+    button.secondary {
+      background: transparent;
+      color: var(--accent);
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .meta {
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    .ok { color: var(--ok); font-weight: 600; }
+    .err { color: var(--err); font-weight: 600; }
+    .table-wrap {
+      overflow-x: auto;
+      margin-top: 12px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.82rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 6px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      white-space: nowrap;
+    }
+    th.num, td.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    .bench-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .inline-field {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .inline-field input, .inline-field select {
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--code-bg);
+      color: var(--text);
+      font-size: 0.82rem;
+    }
+    .inline-field input {
+      width: 68px;
+    }
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .stat-card {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .stat-card.win-jargon {
+      background: var(--win-bg);
+      border-color: var(--ok);
+    }
+    .stat-card.win-json {
+      background: var(--lose-win-bg);
+      border-color: var(--err);
+    }
+    tr.row-win-jargon td:first-child {
+      box-shadow: inset 3px 0 0 var(--ok);
+    }
+    tr.row-win-json td:first-child {
+      box-shadow: inset 3px 0 0 var(--err);
+    }
+    td.cell-win-jargon {
+      background: var(--win-bg);
+      color: var(--ok);
+      font-weight: 700;
+    }
+    td.cell-win-json {
+      background: var(--lose-win-bg);
+      color: var(--err);
+      font-weight: 700;
+    }
+    .winner-tag {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .winner-tag.jargon {
+      background: var(--win-bg);
+      color: var(--ok);
+      border: 1px solid var(--ok);
+    }
+    .winner-tag.json {
+      background: var(--lose-win-bg);
+      color: var(--err);
+      border: 1px solid var(--err);
+    }
+    .stat-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .stat-value {
+      margin-top: 2px;
+      font-size: 1.05rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .speed-bar {
+      display: inline-block;
+      width: 56px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+      vertical-align: middle;
+      margin-left: 6px;
+    }
+    .speed-bar > span {
+      display: block;
+      height: 100%;
+      background: var(--ok);
+    }
+    .speed-bar.slow > span {
+      background: var(--err);
+    }
+    .hidden { display: none; }
+    code, pre {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.8rem;
+    }
+    pre {
+      background: var(--code-bg);
+      padding: 12px;
+      border-radius: 6px;
+      overflow-x: auto;
+      margin: 0;
+    }
+    .hex {
+      word-break: break-all;
+      white-space: normal;
+      color: var(--muted);
+    }
+    .bench-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-top: 14px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="/LOGO.png" alt="Jargon — Self-Describing Binary Format">
+      <p>Dependency-free, self-describing binary format for JavaScript objects and collections. Running v1.0.3 directly from <code>/dist/jargon/index.js</code>.</p>
+    </header>
+
+    <section>
+      <h2>Interactive Encode / Decode</h2>
+      <div class="grid">
+        <div>
+          <label for="json-input">JSON object or array</label>
+          <textarea id="json-input">{
+  "id": 42,
+  "name": "Ada",
+  "active": true,
+  "scores": [98, 95, 100]
+}</textarea>
+        </div>
+        <div>
+          <label for="hex-input">Encoded Jargon frame (hex)</label>
+          <textarea id="hex-input" spellcheck="false"></textarea>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="encode-btn" type="button">Encode JSON → Hex</button>
+        <button id="decode-btn" class="secondary" type="button">Decode Hex → JSON</button>
+        <span id="codec-status" class="meta"></span>
+      </div>
+    </section>
+
+    <section>
+      <h2>Benchmarks (<code>bench.mjs</code>)</h2>
+      <p class="meta" style="margin: 0 0 12px;">
+        Runs the repository's 40-workload Jargon vs JSON benchmark suite on Node.js. Highlighted cells mark the winner (higher throughput, smaller byte size).
+      </p>
+      <div class="bench-controls">
+        <button id="bench-run-btn" type="button">Run Benchmarks</button>
+        <span class="inline-field">
+          <label for="bench-rounds" style="margin:0;font-weight:500;">Rounds</label>
+          <input id="bench-rounds" type="number" min="1" max="15" value="5">
+        </span>
+        <span class="inline-field">
+          <label for="bench-warmup" style="margin:0;font-weight:500;">Warmup (ms)</label>
+          <input id="bench-warmup" type="number" min="0" max="500" value="30">
+        </span>
+        <button id="bench-copy-btn" class="secondary hidden" type="button">Copy JSON</button>
+      </div>
+      <div id="bench-status" class="meta" style="margin-top: 10px;">Idle — click Run Benchmarks to execute the suite on the server.</div>
+
+      <div id="bench-summary" class="summary-grid hidden"></div>
+
+      <div id="bench-codec-panel" class="hidden">
+        <div class="bench-toolbar">
+          <span id="bench-meta" class="meta"></span>
+          <span class="inline-field">
+            <label for="bench-category" style="margin:0;font-weight:500;">Category</label>
+            <select id="bench-category">
+              <option value="all">All</option>
+              <option value="single object">single object</option>
+              <option value="repeated objects">repeated objects</option>
+              <option value="array frame">array frame</option>
+              <option value="retained output">retained output</option>
+              <option value="cold encode">cold encode</option>
+            </select>
+          </span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th>Workload</th>
+                <th class="num">Items</th>
+                <th>Winner</th>
+                <th class="num">bin batch/s</th>
+                <th class="num">JSON batch/s</th>
+                <th class="num">bin obj/s</th>
+                <th class="num">JSON obj/s</th>
+                <th>Speedup</th>
+                <th class="num">bin B/obj</th>
+                <th class="num">JSON B/obj</th>
+              </tr>
+            </thead>
+            <tbody id="bench-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Wire-Format v1 Test Vectors</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Fixture</th>
+              <th>Bytes</th>
+              <th>Status</th>
+              <th>Hex</th>
+            </tr>
+          </thead>
+          <tbody id="vectors-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2>Default Encode Limits</h2>
+      <pre id="limits-view"></pre>
+    </section>
+  </main>
+
+  <script type="module">
+    import { encode, decode, defaultEncodeLimits } from './dist/jargon/index.js';
+
+    const toHex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const fromHex = (hex) => {
+      const clean = hex.trim().replaceAll(/\s+/g, '');
+      if (clean.length % 2 !== 0 || /[^0-9a-f]/i.test(clean)) {
+        throw new Error('Hex input must be an even-length string of 0-9, a-f characters.');
+      }
+      const out = new Uint8Array(clean.length / 2);
+      for (let i = 0; i < out.length; i++) {
+        out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+      }
+      return out;
+    };
+
+    const jsonInput = document.getElementById('json-input');
+    const hexInput = document.getElementById('hex-input');
+    const status = document.getElementById('codec-status');
+    const limitsView = document.getElementById('limits-view');
+    const vectorsBody = document.getElementById('vectors-body');
+
+    limitsView.textContent = JSON.stringify(defaultEncodeLimits, null, 2);
+
+    const runEncode = () => {
+      try {
+        const parsed = JSON.parse(jsonInput.value);
+        const bytes = encode(parsed);
+        hexInput.value = toHex(bytes);
+        status.className = 'meta ok';
+        status.textContent = 'Encoded ' + bytes.byteLength + ' bytes (JSON: ' + new TextEncoder().encode(JSON.stringify(parsed)).byteLength + ' bytes).';
+      } catch (err) {
+        status.className = 'meta err';
+        status.textContent = err instanceof Error ? err.message : String(err);
+      }
+    };
+
+    const runDecode = () => {
+      try {
+        const bytes = fromHex(hexInput.value);
+        const value = decode(bytes);
+        jsonInput.value = JSON.stringify(value, null, 2);
+        status.className = 'meta ok';
+        status.textContent = 'Decoded ' + bytes.byteLength + ' bytes.';
+      } catch (err) {
+        status.className = 'meta err';
+        status.textContent = err instanceof Error ? err.message : String(err);
+      }
+    };
+
+    document.getElementById('encode-btn').addEventListener('click', runEncode);
+    document.getElementById('decode-btn').addEventListener('click', runDecode);
+    runEncode();
+
+    const response = await fetch('/api/vectors');
+    const vectors = await response.json();
+    for (const v of vectors) {
+      const tr = document.createElement('tr');
+      const nameTd = document.createElement('td');
+      nameTd.textContent = v.name;
+      const bytesTd = document.createElement('td');
+      bytesTd.textContent = String(v.byteLength);
+      const statusTd = document.createElement('td');
+      statusTd.textContent = v.matchesSpec ? 'Match' : 'Mismatch';
+      statusTd.className = v.matchesSpec ? 'ok' : 'err';
+      const hexTd = document.createElement('td');
+      hexTd.className = 'hex';
+      const code = document.createElement('code');
+      code.textContent = v.hex;
+      hexTd.appendChild(code);
+      tr.append(nameTd, bytesTd, statusTd, hexTd);
+      vectorsBody.appendChild(tr);
+    }
+
+    const benchRunBtn = document.getElementById('bench-run-btn');
+    const benchCopyBtn = document.getElementById('bench-copy-btn');
+    const benchRoundsInput = document.getElementById('bench-rounds');
+    const benchWarmupInput = document.getElementById('bench-warmup');
+    const benchStatus = document.getElementById('bench-status');
+    const benchSummary = document.getElementById('bench-summary');
+    const benchMeta = document.getElementById('bench-meta');
+    const benchCategory = document.getElementById('bench-category');
+    const benchCodecPanel = document.getElementById('bench-codec-panel');
+    const benchBody = document.getElementById('bench-body');
+
+    let lastBenchData = null;
+
+    const fmtNum = (n) => (typeof n === 'number' ? n.toLocaleString() : String(n));
+
+    const makeStatCard = (label, value, tone = '') => {
+      const card = document.createElement('div');
+      card.className = 'stat-card' + (tone ? ' ' + tone : '');
+      const l = document.createElement('div');
+      l.className = 'stat-label';
+      l.textContent = label;
+      const v = document.createElement('div');
+      v.className = 'stat-value';
+      v.textContent = value;
+      card.append(l, v);
+      return card;
+    };
+
+    const makeCell = (text) => {
+      const td = document.createElement('td');
+      td.textContent = text;
+      return td;
+    };
+
+    const makeNumberCell = (value, extraClass = '') => {
+      const td = document.createElement('td');
+      td.className = 'num' + extraClass;
+      td.textContent = fmtNum(value);
+      return td;
+    };
+
+    const winRatio = (row) => (row['JSON batch/s'] > 0 ? row['bin batch/s'] / row['JSON batch/s'] : 1);
+
+    const normRatio = (ratio) => (ratio >= 1 ? ratio : 1 / ratio);
+
+    const throughputClass = (value, other, winClass) => {
+      if (value === other) return '';
+      return value > other ? ' ' + winClass : '';
+    };
+
+    const sizeClass = (value, other, winClass) => {
+      if (typeof value !== 'number' || typeof other !== 'number' || value === other) return '';
+      return value < other ? ' ' + winClass : '';
+    };
+
+    const maxWinRatio = (rows) => rows.reduce((max, row) => Math.max(max, normRatio(winRatio(row))), 1);
+
+    const buildWinnerCell = (faster) => {
+      const cell = document.createElement('td');
+      const tag = document.createElement('span');
+      tag.className = faster ? 'winner-tag jargon' : 'winner-tag json';
+      tag.textContent = faster ? 'Jargon' : 'JSON';
+      cell.appendChild(tag);
+      return cell;
+    };
+
+    const buildSpeedCell = (row, faster, pct) => {
+      const cell = document.createElement('td');
+      cell.className = faster ? 'ok' : 'err';
+      cell.textContent = row.speedup;
+      const bar = document.createElement('span');
+      bar.className = faster ? 'speed-bar' : 'speed-bar slow';
+      const fill = document.createElement('span');
+      fill.style.width = pct + '%';
+      bar.appendChild(fill);
+      cell.appendChild(bar);
+      return cell;
+    };
+
+    const buildResultRow = (row, maxRatio) => {
+      const tr = document.createElement('tr');
+      const ratio = winRatio(row);
+      const faster = ratio >= 1;
+      tr.className = faster ? 'row-win-jargon' : 'row-win-json';
+      const pct = Math.max(8, Math.min(100, Math.round((normRatio(ratio) / maxRatio) * 100)));
+      const binBatch = row['bin batch/s'];
+      const jsonBatch = row['JSON batch/s'];
+      const binObj = row['bin obj/s'];
+      const jsonObj = row['JSON obj/s'];
+      const binBytes = row['bin B/obj'];
+      const jsonBytes = row['JSON B/obj'];
+      tr.append(
+        makeCell(row.category),
+        makeCell(row.workload),
+        makeNumberCell(row.items),
+        buildWinnerCell(faster),
+        makeNumberCell(binBatch, throughputClass(binBatch, jsonBatch, 'cell-win-jargon')),
+        makeNumberCell(jsonBatch, throughputClass(jsonBatch, binBatch, 'cell-win-json')),
+        makeNumberCell(binObj, throughputClass(binObj, jsonObj, 'cell-win-jargon')),
+        makeNumberCell(jsonObj, throughputClass(jsonObj, binObj, 'cell-win-json')),
+        buildSpeedCell(row, faster, pct),
+        makeNumberCell(binBytes, sizeClass(binBytes, jsonBytes, 'cell-win-jargon')),
+        makeNumberCell(jsonBytes, sizeClass(jsonBytes, binBytes, 'cell-win-json')),
+      );
+      return tr;
+    };
+
+    const renderCodecTable = () => {
+      benchBody.innerHTML = '';
+      if (!lastBenchData || !Array.isArray(lastBenchData.results)) return;
+      const filter = benchCategory.value;
+      const rows = filter === 'all'
+        ? lastBenchData.results
+        : lastBenchData.results.filter((r) => r.category === filter);
+      const maxRatio = maxWinRatio(rows);
+      for (const row of rows) benchBody.appendChild(buildResultRow(row, maxRatio));
+    };
+
+    const renderCodecResults = (data) => {
+      benchCodecPanel.classList.remove('hidden');
+      benchSummary.classList.remove('hidden');
+      benchSummary.innerHTML = '';
+
+      const ratios = data.results
+        .filter((r) => r['JSON batch/s'] > 0)
+        .map((r) => r['bin batch/s'] / r['JSON batch/s'])
+        .sort((a, b) => a - b);
+      const wins = ratios.filter((x) => x >= 1).length;
+      const medianRatio = ratios.length > 0 ? ratios[ratios.length >> 1] : 1;
+      const medianLabel = medianRatio >= 1
+        ? medianRatio.toFixed(2) + 'x faster'
+        : (1 / medianRatio).toFixed(2) + 'x slower';
+
+      const sized = data.results.filter((r) => typeof r['bin B/obj'] === 'number' && typeof r['JSON B/obj'] === 'number' && r['JSON B/obj'] > 0);
+      const avgByteRatio = sized.length > 0
+        ? (sized.reduce((sum, r) => sum + r['bin B/obj'] / r['JSON B/obj'], 0) / sized.length)
+        : 1;
+
+      benchSummary.append(
+        makeStatCard('Jargon wins', wins + ' / ' + ratios.length + ' workloads', wins >= ratios.length / 2 ? 'win-jargon' : 'win-json'),
+        makeStatCard('Median speedup', medianLabel, medianRatio >= 1 ? 'win-jargon' : 'win-json'),
+        makeStatCard('Avg size vs JSON', Math.round(avgByteRatio * 100) + '%', avgByteRatio <= 1 ? 'win-jargon' : 'win-json'),
+        makeStatCard('Elapsed', (data.elapsedMs / 1000).toFixed(2) + ' s'),
+      );
+
+      benchMeta.textContent = 'Node ' + data.nodeVersion + ' | ' + data.platform + ' ' + data.arch + ' | median of ' + data.rounds + ' rounds | ' + data.warmupMs + ' ms warmup';
+      renderCodecTable();
+    };
+
+    const runBench = async () => {
+      const rounds = Number(benchRoundsInput.value);
+      const warmupMs = Number(benchWarmupInput.value);
+      benchRunBtn.disabled = true;
+      benchStatus.className = 'meta';
+      benchStatus.textContent = 'Running 40-workload suite on Node.js…';
+
+      try {
+        const res = await fetch('/api/bench', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rounds, warmupMs }),
+        });
+        const payload = await res.json();
+        if (!res.ok) throw new Error(payload.error || ('Request failed (' + res.status + ')'));
+        lastBenchData = payload;
+        benchCopyBtn.classList.remove('hidden');
+        renderCodecResults(payload);
+        benchStatus.className = 'meta ok';
+        benchStatus.textContent = 'Completed ' + payload.results.length + ' workloads in ' + (payload.elapsedMs / 1000).toFixed(2) + ' s.';
+      } catch (err) {
+        benchStatus.className = 'meta err';
+        benchStatus.textContent = err instanceof Error ? err.message : String(err);
+      } finally {
+        benchRunBtn.disabled = false;
+      }
+    };
+
+    benchRunBtn.addEventListener('click', runBench);
+    benchCategory.addEventListener('change', renderCodecTable);
+    benchCopyBtn.addEventListener('click', async () => {
+      if (!lastBenchData) return;
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(lastBenchData, null, 2));
+        benchStatus.className = 'meta ok';
+        benchStatus.textContent = 'Copied benchmark JSON to clipboard.';
+      } catch {
+        benchStatus.className = 'meta err';
+        benchStatus.textContent = 'Could not access clipboard.';
+      }
+    });
+  </script>
+</body>
+</html>

@@ -23,8 +23,8 @@
   "type": "module",
   "sideEffects": false,
   "scripts": {
-    "dev": "npm run build && node server.mjs",
-    "start": "node server.mjs",
+    "dev": "npm run build && node scripts/serve.mjs",
+    "start": "node scripts/serve.mjs",
     "build": "node scripts/build.mjs && node scripts/finalize-dist.mjs",
     "lint": "npm run typecheck",
     "typecheck": "tsc --noEmit -p tsconfig.json",
