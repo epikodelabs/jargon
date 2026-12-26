@@ -318,9 +318,9 @@
     </section>
 
     <section>
-      <h2>Benchmarks (<code>bench.mjs</code>)</h2>
+      <h2>Benchmarks</h2>
       <p class="meta" style="margin: 0 0 12px;">
-        Runs the repository's 40-workload Jargon vs JSON benchmark suite on Node.js. Highlighted cells mark the winner (higher throughput, smaller byte size).
+        Runs the repository's 40-workload Jargon vs JSON benchmark suite in your browser. Highlighted cells mark the winner (higher throughput, smaller byte size).
       </p>
       <div class="bench-controls">
         <button id="bench-run-btn" type="button">Run Benchmarks</button>
@@ -334,7 +334,7 @@
         </span>
         <button id="bench-copy-btn" class="secondary hidden" type="button">Copy JSON</button>
       </div>
-      <div id="bench-status" class="meta" style="margin-top: 10px;">Idle — click Run Benchmarks to execute the suite on the server.</div>
+      <div id="bench-status" class="meta" style="margin-top: 10px;">Idle — click Run Benchmarks to execute the suite in your browser.</div>
 
       <div id="bench-summary" class="summary-grid hidden"></div>
 
@@ -401,6 +401,7 @@
 
   <script type="module">
     import { encode, decode, defaultEncodeLimits } from './dist/jargon/index.js';
+    import { runCodecBenchmark } from './scripts/bench-codec.mjs';
 
     const toHex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
     const fromHex = (hex) => {
@@ -413,6 +414,18 @@
         out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
       }
       return out;
+    };
+
+    const jsonReplacer = (_key, value) => {
+      if (typeof value === 'bigint') return `${value.toString()}n`;
+      if (typeof value === 'symbol') return value.toString();
+      if (value instanceof Map) return { $type: 'Map', entries: [...value.entries()] };
+      if (value instanceof Set) return { $type: 'Set', values: [...value.values()] };
+      if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString();
+      if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
+        return { $type: value.constructor.name, values: Array.from(value, (v) => (typeof v === 'bigint' ? `${v}n` : v)) };
+      }
+      return value;
     };
 
     const jsonInput = document.getElementById('json-input');
@@ -440,7 +453,7 @@
       try {
         const bytes = fromHex(hexInput.value);
         const value = decode(bytes);
-        jsonInput.value = JSON.stringify(value, null, 2);
+        jsonInput.value = JSON.stringify(value, jsonReplacer, 2);
         status.className = 'meta ok';
         status.textContent = 'Decoded ' + bytes.byteLength + ' bytes.';
       } catch (err) {
@@ -453,25 +466,71 @@
     document.getElementById('decode-btn').addEventListener('click', runDecode);
     runEncode();
 
-    const response = await fetch('/api/vectors');
-    const vectors = await response.json();
-    for (const v of vectors) {
-      const tr = document.createElement('tr');
-      const nameTd = document.createElement('td');
-      nameTd.textContent = v.name;
-      const bytesTd = document.createElement('td');
-      bytesTd.textContent = String(v.byteLength);
-      const statusTd = document.createElement('td');
-      statusTd.textContent = v.matchesSpec ? 'Match' : 'Mismatch';
-      statusTd.className = v.matchesSpec ? 'ok' : 'err';
-      const hexTd = document.createElement('td');
-      hexTd.className = 'hex';
-      const code = document.createElement('code');
-      code.textContent = v.hex;
-      hexTd.appendChild(code);
-      tr.append(nameTd, bytesTd, statusTd, hexTd);
-      vectorsBody.appendChild(tr);
-    }
+    const VECTOR_FIXTURES = [
+      {
+        name: 'Object',
+        value: { id: 1, name: 'Ada', active: true },
+        expectedHex: '02696400046e616d650001616374697665000001000000030041646101',
+      },
+      {
+        name: 'Array field',
+        value: { vals: [null, true, -2, 1.5, 'x', 2n] },
+        expectedHex: '0676616c730000000600000007010102feffffff03000000000000f83f040100780900010002',
+      },
+      {
+        name: 'Root array',
+        value: [1, 2, 3],
+        expectedHex: '00fe030203000000010000000200000003000000',
+      },
+      {
+        name: 'Extended values',
+        value: {
+          nil: null,
+          undef: undefined,
+          big: 12345678901234567890n,
+          sym: Symbol.for('s'),
+          date: new Date(0),
+          map: new Map([['a', 1]]),
+          set: new Set([2n]),
+          typed: new Uint16Array([3, 4]),
+        },
+        expectedHex: '076e696c0008756e6465660009626967000a73796d000b64617465000c6d6170000d736574000e74797065640000000800ab54a98ceb1f0ad202010073000000000000000001000000040100610201000000010000000900010002040400000003000400',
+      },
+    ];
+
+    const getVectorResults = () => VECTOR_FIXTURES.map((vector) => {
+      const encoded = encode(vector.value);
+      const hex = toHex(encoded);
+      decode(encoded);
+      return {
+        name: vector.name,
+        byteLength: encoded.byteLength,
+        hex,
+        matchesSpec: hex === vector.expectedHex,
+      };
+    });
+
+    const renderVectors = () => {
+      for (const v of getVectorResults()) {
+        const tr = document.createElement('tr');
+        const nameTd = document.createElement('td');
+        nameTd.textContent = v.name;
+        const bytesTd = document.createElement('td');
+        bytesTd.textContent = String(v.byteLength);
+        const statusTd = document.createElement('td');
+        statusTd.textContent = v.matchesSpec ? 'Match' : 'Mismatch';
+        statusTd.className = v.matchesSpec ? 'ok' : 'err';
+        const hexTd = document.createElement('td');
+        hexTd.className = 'hex';
+        const code = document.createElement('code');
+        code.textContent = v.hex;
+        hexTd.appendChild(code);
+        tr.append(nameTd, bytesTd, statusTd, hexTd);
+        vectorsBody.appendChild(tr);
+      }
+    };
+
+    renderVectors();
 
     const benchRunBtn = document.getElementById('bench-run-btn');
     const benchCopyBtn = document.getElementById('bench-copy-btn');
@@ -618,7 +677,7 @@
         makeStatCard('Elapsed', (data.elapsedMs / 1000).toFixed(2) + ' s'),
       );
 
-      benchMeta.textContent = 'Node ' + data.nodeVersion + ' | ' + data.platform + ' ' + data.arch + ' | median of ' + data.rounds + ' rounds | ' + data.warmupMs + ' ms warmup';
+      benchMeta.textContent = (data.environment || ('Node ' + data.nodeVersion + ' | ' + data.platform + ' ' + data.arch)) + ' | median of ' + data.rounds + ' rounds | ' + data.warmupMs + ' ms warmup';
       renderCodecTable();
     };
 
@@ -627,16 +686,17 @@
       const warmupMs = Number(benchWarmupInput.value);
       benchRunBtn.disabled = true;
       benchStatus.className = 'meta';
-      benchStatus.textContent = 'Running 40-workload suite on Node.js…';
+      benchStatus.textContent = 'Running 40-workload suite in this browser…';
 
       try {
-        const res = await fetch('/api/bench', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ rounds, warmupMs }),
-        });
-        const payload = await res.json();
-        if (!res.ok) throw new Error(payload.error || ('Request failed (' + res.status + ')'));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 15) {
+          throw new Error('Rounds must be an integer between 1 and 15.');
+        }
+        if (!Number.isFinite(warmupMs) || warmupMs < 0 || warmupMs > 500) {
+          throw new Error('Warmup must be a number between 0 and 500.');
+        }
+        const payload = runCodecBenchmark({ rounds, warmupMs });
         lastBenchData = payload;
         benchCopyBtn.classList.remove('hidden');
         renderCodecResults(payload);
